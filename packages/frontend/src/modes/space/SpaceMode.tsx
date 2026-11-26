@@ -7,9 +7,9 @@ import { DeepSpaceOps } from './DeepSpaceOps.js';
 
 /**
  * SPACE mode command layout:
- *   Row 1: Full-width 3D Cesium Satellite Globe hero
- *   Row 2: Launch Tracker · Space Weather · Night Sky Planetarium (3 cols)
- *   Row 3: Live Downlink Streams (2 cols on xl) · Deep Space Ops (NEOs & Crew)
+ *   Row 1: Full-width 3D Cesium Satellite Globe hero (ESRI Satellite / Dark / Streets + Starlink Swarm)
+ *   Row 2: Launch Tracker · Space Weather · Night Sky Planetarium
+ *   Row 3: Live Downlink Streams (2 cols on xl) · Deep Space Ops (JPL NEOs & Crew)
  */
 export function SpaceMode(): JSX.Element {
   return (
@@ -19,7 +19,7 @@ export function SpaceMode(): JSX.Element {
         <LaunchTracker />
         <SpaceWeatherPanel />
         <NightSky />
-        <div className="xl:col-span-2">
+        <div className="lg:col-span-2">
           <LiveStreams />
         </div>
         <DeepSpaceOps />

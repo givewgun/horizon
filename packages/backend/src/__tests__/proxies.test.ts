@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { TtlCache } from '../proxy/cache.js';
-import { extractActiveLiveVideoId } from '../proxy/youtube.js';
+import { extractActiveLiveVideoId, extractLiveStreamsFromPage } from '../proxy/youtube.js';
 import { normalizeEonet, normalizeUsgs } from '../proxy/hazards.js';
 import { normalizeCrew, normalizeNeos } from '../proxy/deepspace.js';
 import { normalizeLaunch } from '../proxy/ll2.js';
@@ -35,6 +35,33 @@ describe('YouTube live detector', () => {
       <script>{"isLiveNow":true,"videoId":"LIVEVIDEO12"}</script>
     `;
     expect(extractActiveLiveVideoId(html)).toBe('LIVEVIDEO12');
+  });
+
+  it('extracts multiple active streams from /streams lockupViewModel JSON and skips upcoming', () => {
+    const ytData = {
+      items: [
+        {
+          lockupViewModel: {
+            contentId: 'TOKYO123456',
+            metadata: { lockupMetadataViewModel: { title: { content: 'Shinjuku Live Cam' } } },
+            badge: '1,200 watching',
+          },
+        },
+        {
+          lockupViewModel: {
+            contentId: 'UPCOMING123',
+            metadata: { lockupMetadataViewModel: { title: { content: 'Tomorrow Event' } } },
+            status: 'UPCOMING',
+            badge: 'LIVE',
+          },
+        },
+      ],
+    };
+    const html = `<script>var ytInitialData = ${JSON.stringify(ytData)};</script>`;
+    const streams = extractLiveStreamsFromPage(html);
+    expect(streams).toHaveLength(1);
+    expect(streams[0]!.videoId).toBe('TOKYO123456');
+    expect(streams[0]!.title).toBe('Shinjuku Live Cam');
   });
 });
 

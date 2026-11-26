@@ -373,6 +373,31 @@ export interface Webcam {
   provider: 'windy' | 'youtube-fallback';
 }
 
+export type LiveCamCategory = 'cities' | 'asia' | 'aurora' | 'space';
+
+export interface LiveCamera {
+  id: string;
+  videoId: string;
+  title: string;
+  source: string;
+  region: string;
+  category: LiveCamCategory;
+  thumbnailUrl: string;
+  watchUrl: string;
+}
+
+export interface RadarFrame {
+  time: number;
+  path: string;
+}
+
+export interface RadarMeta {
+  host: string;
+  past: RadarFrame[];
+  nowcast: RadarFrame[];
+  fetchedAt: string;
+}
+
 // ---------- SpaceX Command Center ----------
 export type PadWeatherVerdict = 'GO' | 'CAUTION' | 'NO-GO';
 

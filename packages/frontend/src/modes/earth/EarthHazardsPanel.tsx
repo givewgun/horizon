@@ -1,10 +1,7 @@
 /**
- * Planetary Hazards panel:
- *   1. USGS Earthquake Hazards Program — Live M2.5+ seismic monitor (past 24h)
- *   2. NASA EONET v3 — Active global natural events (wildfires, storms, volcanoes, sea ice)
- *
- * Clicking any earthquake or natural event pins its coordinates across EARTH & SPACE modes
- * so the Weather Map, Satellite Disk, and Local Forecast immediately inspect that site!
+ * Planetary Hazards Monitor (USGS Seismic M2.5+ & NASA EONET Natural Events).
+ * Clicking any quake or wildfire/storm flies the Native Earth Command Map
+ * straight to its coordinates and updates the Atmosphere & Satellite panels!
  */
 
 import { useMemo, useState } from 'react';
@@ -22,7 +19,7 @@ type MagFilter = 0 | 4 | 5;
 
 function magTone(mag: number): string {
   if (mag >= 6) return 'border-mission-danger/70 bg-mission-danger/20 text-mission-danger';
-  if (mag >= 5) return 'border-mission-warn/70 bg-mission-warn/20 text-mission-warn';
+  if (mag >= 5) return 'border-mission-warn/70 bg-mission-warn/15 text-mission-warn';
   if (mag >= 4) return 'border-mission-realtime/60 bg-mission-realtime/15 text-mission-realtime';
   return 'border-mission-edge bg-mission-bg text-slate-300';
 }
@@ -43,20 +40,45 @@ export function EarthHazardsPanel(): JSX.Element {
     refetchInterval: 2 * 60_000,
   });
 
+  const allQuakes = useMemo(() => result?.data.earthquakes ?? [], [result]);
   const quakes = useMemo(
-    () => (result?.data.earthquakes ?? []).filter((q) => q.magnitude >= minMag),
-    [result, minMag],
+    () => allQuakes.filter((q) => q.magnitude >= minMag),
+    [allQuakes, minMag],
   );
   const events = result?.data.events ?? [];
+  const maxMag = allQuakes.length > 0 ? Math.max(...allQuakes.map((q) => q.magnitude)) : 0;
+
+  const focusHazard = (lat: number, lon: number, label: string): void => {
+    setPin({ lat, lon, label });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   return (
-    <section className="flex flex-col rounded-lg border border-mission-edge bg-mission-panel/60 p-4">
-      <header className="mb-3 flex items-center justify-between gap-2">
-        <h2 className="font-mono text-xs uppercase tracking-widest text-slate-200">
-          Planetary hazards · USGS &amp; EONET
+    <section className="flex flex-col rounded-xl border border-mission-edge bg-mission-panel/70 p-3.5 shadow-lg sm:p-4">
+      <header className="mb-2.5 flex items-center justify-between gap-2">
+        <h2 className="font-mono text-xs font-semibold uppercase tracking-widest text-slate-100">
+          Planetary Hazards · USGS &amp; EONET
         </h2>
         <StatusBadge status={result?.status ?? 'REALTIME'} ageMs={result?.ageMs} />
       </header>
+
+      {/* Summary KPI strip */}
+      <div className="mb-3 grid grid-cols-3 gap-2 font-mono">
+        <div className="rounded-md border border-mission-edge/70 bg-mission-bg/60 p-2 text-center">
+          <div className="text-[9px] uppercase text-slate-500">Peak 24h</div>
+          <div className={`text-sm font-bold ${maxMag >= 5 ? 'text-mission-warn' : 'text-slate-100'}`}>
+            {maxMag > 0 ? `M${maxMag.toFixed(1)}` : '—'}
+          </div>
+        </div>
+        <div className="rounded-md border border-mission-edge/70 bg-mission-bg/60 p-2 text-center">
+          <div className="text-[9px] uppercase text-slate-500">Quakes 24h</div>
+          <div className="text-sm font-bold text-slate-100">{allQuakes.length}</div>
+        </div>
+        <div className="rounded-md border border-mission-edge/70 bg-mission-bg/60 p-2 text-center">
+          <div className="text-[9px] uppercase text-slate-500">EONET Open</div>
+          <div className="text-sm font-bold text-orange-300">{events.length}</div>
+        </div>
+      </div>
 
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex gap-1">
@@ -70,7 +92,7 @@ export function EarthHazardsPanel(): JSX.Element {
                 : 'border-mission-edge text-slate-400 hover:bg-mission-edge/40'
             }`}
           >
-            Seismic ({result?.data.earthquakes.length ?? 0})
+            Seismic ({allQuakes.length})
           </button>
           <button
             type="button"
@@ -82,7 +104,7 @@ export function EarthHazardsPanel(): JSX.Element {
                 : 'border-mission-edge text-slate-400 hover:bg-mission-edge/40'
             }`}
           >
-            NASA EONET ({events.length})
+            Wildfires &amp; Storms ({events.length})
           </button>
         </div>
 
@@ -119,20 +141,20 @@ export function EarthHazardsPanel(): JSX.Element {
         quakes.length === 0 ? (
           <div className="text-xs text-slate-500">No earthquakes matching M{minMag}+ in the past 24h.</div>
         ) : (
-          <ul className="flex max-h-[430px] flex-col gap-1.5 overflow-y-auto pr-1">
+          <ul className="flex max-h-[340px] flex-col gap-1.5 overflow-y-auto pr-1">
             {quakes.slice(0, 30).map((q) => {
               const t = formatShortUtcAndBangkok(q.time);
               return (
                 <li
                   key={q.id}
-                  className="rounded border border-mission-edge/80 bg-mission-bg/40 p-2 text-xs transition-colors hover:border-mission-accent/60"
+                  className="rounded-lg border border-mission-edge/80 bg-mission-bg/40 p-2 text-xs transition-colors hover:border-mission-accent/60"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <button
                       type="button"
-                      onClick={() => setPin({ lat: q.lat, lon: q.lon, label: `M${q.magnitude.toFixed(1)} · ${q.place}` })}
+                      onClick={() => focusHazard(q.lat, q.lon, `M${q.magnitude.toFixed(1)} · ${q.place}`)}
                       className="min-w-0 flex-1 text-left"
-                      title="Inspect weather & satellite view at epicenter"
+                      title="Fly Earth Command Map to epicenter"
                     >
                       <div className="truncate font-mono text-[11px] text-slate-100">{q.place}</div>
                       <div className="mt-0.5 font-mono text-[9px] text-slate-500">
@@ -158,19 +180,19 @@ export function EarthHazardsPanel(): JSX.Element {
       ) : events.length === 0 ? (
         <div className="text-xs text-slate-500">No open NASA EONET events reported.</div>
       ) : (
-        <ul className="flex max-h-[430px] flex-col gap-1.5 overflow-y-auto pr-1">
+        <ul className="flex max-h-[340px] flex-col gap-1.5 overflow-y-auto pr-1">
           {events.map((ev) => {
             const t = formatShortUtcAndBangkok(ev.date);
             return (
               <li
                 key={ev.id}
-                className="rounded border border-mission-edge/80 bg-mission-bg/40 p-2 text-xs transition-colors hover:border-mission-accent/60"
+                className="rounded-lg border border-mission-edge/80 bg-mission-bg/40 p-2 text-xs transition-colors hover:border-mission-accent/60"
               >
                 <button
                   type="button"
-                  onClick={() => setPin({ lat: ev.lat, lon: ev.lon, label: ev.title })}
+                  onClick={() => focusHazard(ev.lat, ev.lon, ev.title)}
                   className="w-full text-left"
-                  title="Inspect this event on Weather Map & Satellite Disk"
+                  title="Fly Earth Command Map to this event"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <span className="font-mono text-[11px] text-slate-100">{ev.title}</span>

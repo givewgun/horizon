@@ -9,6 +9,8 @@ import type {
   ApiResult,
   EarthHazards,
   Forecast,
+  LiveCamera,
+  RadarMeta,
   ResolvedLocation,
   SystemStatus,
   Webcam,
@@ -20,6 +22,8 @@ import type { ImageryClient, ImagerySector, ImageryProduct } from '../proxy/imag
 import type { WindyClient } from '../proxy/windy.js';
 import { curatedWebcams } from '../proxy/windy.js';
 import type { HazardsClient } from '../proxy/hazards.js';
+import type { YouTubeLiveClient } from '../proxy/youtube.js';
+import type { RadarClient } from '../proxy/radar.js';
 
 const ok = <T,>(data: T, status: ApiOk<T>['status'] = 'SNAPSHOT', ageMs?: number): ApiOk<T> =>
   ageMs && ageMs > 0 ? { ok: true, data, status, ageMs } : { ok: true, data, status };
@@ -36,6 +40,8 @@ export interface EarthDeps {
   imagery: ImageryClient;
   windy?: WindyClient;
   hazards: HazardsClient;
+  youtube: YouTubeLiveClient;
+  radar: RadarClient;
   features: {
     openWeather: boolean;
     windy: boolean;
@@ -217,6 +223,30 @@ export function registerStubRoutes(app: FastifyInstance, deps: EarthDeps): void 
       }
     },
   );
+
+  app.get('/api/webcams/live', async (_req, reply) => {
+    try {
+      const { data, ageMs } = await deps.youtube.liveWebcams();
+      return ok<LiveCamera[]>(data, 'LIVE', ageMs);
+    } catch (e) {
+      const cached = deps.youtube.lastGoodWebcams();
+      if (cached) return ok<LiveCamera[]>(cached.data, 'SNAPSHOT', cached.ageMs);
+      app.log.warn({ err: e }, 'live webcams resolution failed, no cache');
+      return reply.code(502).send(err('live webcams unavailable', 'WEBCAMS_DOWN'));
+    }
+  });
+
+  app.get('/api/radar/meta', async (_req, reply) => {
+    try {
+      const { data, ageMs } = await deps.radar.meta();
+      return ok<RadarMeta>(data, 'REALTIME', ageMs);
+    } catch (e) {
+      const cached = deps.radar.lastGood();
+      if (cached) return ok<RadarMeta>(cached.data, 'SNAPSHOT', cached.ageMs);
+      app.log.warn({ err: e }, 'rainviewer meta failed, no cache');
+      return reply.code(502).send(err('radar metadata unavailable', 'RADAR_DOWN'));
+    }
+  });
 
   app.get('/api/health', async () => ({ ok: true, ts: new Date().toISOString() }));
 

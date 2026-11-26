@@ -1,121 +1,591 @@
-import { useMemo, useState } from 'react';
+/**
+ * Interactive Earth Command Map:
+ *   - Default mode ("Radar & Hazards"): Native MapLibre GL JS with CARTO Dark Matter /
+ *     ESRI Satellite basemaps, LIVE animated RainViewer precipitation radar (play/pause/scrub),
+ *     LIVE USGS earthquakes plotted as magnitude-scaled rings, LIVE NASA EONET natural events,
+ *     click-anywhere live weather & AQI inspection, and native mobile cooperativeGestures
+ *     (1-finger scrolls page, 2-finger pans/zooms map).
+ *   - Secondary mode ("ECMWF Flow"): Embedded Windy wind/pressure/wave streamlines when
+ *     synoptic wind flow is needed.
+ */
+
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import maplibregl from 'maplibre-gl';
+import 'maplibre-gl/dist/maplibre-gl.css';
+import type { EarthHazards, Forecast, RadarMeta } from '@horizon/shared';
+import { apiGet } from '../../lib/api.js';
 import { useLocation } from '../../context/LocationContext.js';
 import { useGlobeStore } from '../../lib/globeStore.js';
 import { StatusBadge } from '../../components/common/StatusBadge.js';
+import { formatShortUtcAndBangkok } from '../../lib/time.js';
+import { getWeatherName } from './LocalForecast.js';
 
-type WindyOverlay = 'wind' | 'rain' | 'temp' | 'clouds' | 'pressure' | 'waves' | 'cosc';
+type MapEngine = 'native' | 'windy';
+type Basemap = 'dark' | 'satellite';
+type WindyOverlay = 'wind' | 'rain' | 'temp' | 'pressure' | 'waves';
 
-const OVERLAYS: ReadonlyArray<{ id: WindyOverlay; label: string }> = [
-  { id: 'wind', label: 'Wind' },
-  { id: 'rain', label: 'Rain & Thunder' },
-  { id: 'temp', label: 'Temp' },
-  { id: 'clouds', label: 'Clouds' },
-  { id: 'pressure', label: 'Pressure' },
-  { id: 'waves', label: 'Waves' },
-  { id: 'cosc', label: 'CO / Air' },
+interface InspectedPoint {
+  lat: number;
+  lon: number;
+  title?: string;
+  subtitle?: string;
+  forecast?: Forecast;
+  loading?: boolean;
+}
+
+const DARK_TILES = ['https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png'];
+const SAT_TILES = [
+  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
 ];
 
 export function WeatherMap(): JSX.Element {
   const { location } = useLocation();
   const pin = useGlobeStore((s) => s.pin);
+  const setPin = useGlobeStore((s) => s.setPin);
   const lat = pin?.lat ?? location.lat;
   const lon = pin?.lon ?? location.lon;
-  const label = pin
-    ? pin.label ?? `${pin.lat.toFixed(2)}°, ${pin.lon.toFixed(2)}°`
-    : (location.label ?? `${location.lat.toFixed(2)}°, ${location.lon.toFixed(2)}°`);
 
-  const [overlay, setOverlay] = useState<WindyOverlay>('wind');
-  const [zoom, setZoom] = useState<number>(5);
+  const [engine, setEngine] = useState<MapEngine>('native');
+  const [basemap, setBasemap] = useState<Basemap>('dark');
+  const [showRadar, setShowRadar] = useState(true);
+  const [showQuakes, setShowQuakes] = useState(true);
+  const [showEvents, setShowEvents] = useState(true);
+  const [playing, setPlaying] = useState(false);
+  const [frameIdx, setFrameIdx] = useState(0);
+  const [windyOverlay, setWindyOverlay] = useState<WindyOverlay>('wind');
+  const [inspected, setInspected] = useState<InspectedPoint | null>(null);
 
-  const src = useMemo(() => {
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const mapLoadedRef = useRef(false);
+
+  const { data: radar } = useQuery<RadarMeta>({
+    queryKey: ['radar', 'meta'],
+    queryFn: () => apiGet<RadarMeta>('/radar/meta'),
+    staleTime: 2 * 60_000,
+    refetchInterval: 3 * 60_000,
+  });
+
+  const { data: hazards } = useQuery<EarthHazards>({
+    queryKey: ['hazards'],
+    queryFn: () => apiGet<EarthHazards>('/hazards'),
+    staleTime: 2 * 60_000,
+    refetchInterval: 2 * 60_000,
+  });
+
+  const radarFrames = useMemo(
+    () => (radar ? [...radar.past, ...radar.nowcast] : []),
+    [radar],
+  );
+
+  // Default to latest live radar frame when frames load.
+  useEffect(() => {
+    if (radarFrames.length > 0) {
+      setFrameIdx(radarFrames.length - 1);
+    }
+  }, [radarFrames.length]);
+
+  // Radar playback animation loop.
+  useEffect(() => {
+    if (!playing || radarFrames.length < 2) return;
+    const id = window.setInterval(() => {
+      setFrameIdx((prev) => (prev + 1) % radarFrames.length);
+    }, 750);
+    return () => window.clearInterval(id);
+  }, [playing, radarFrames.length]);
+
+  // Boot MapLibre GL JS when in native mode.
+  useEffect(() => {
+    if (engine !== 'native' || !mapContainerRef.current) return;
+    if (mapRef.current) return;
+
+    const map = new maplibregl.Map({
+      container: mapContainerRef.current,
+      center: [lon, lat],
+      zoom: 4.5,
+      cooperativeGestures: true,
+      attributionControl: false,
+      style: {
+        version: 8,
+        sources: {
+          basemap: {
+            type: 'raster',
+            tiles: DARK_TILES,
+            tileSize: 256,
+            attribution: '© CARTO © OpenStreetMap',
+          },
+          quakes: {
+            type: 'geojson',
+            data: { type: 'FeatureCollection', features: [] },
+          },
+          events: {
+            type: 'geojson',
+            data: { type: 'FeatureCollection', features: [] },
+          },
+        },
+        layers: [
+          { id: 'basemap-layer', type: 'raster', source: 'basemap' },
+          {
+            id: 'quakes-glow',
+            type: 'circle',
+            source: 'quakes',
+            paint: {
+              'circle-radius': ['interpolate', ['linear'], ['get', 'mag'], 2.5, 6, 5, 13, 7, 24],
+              'circle-color': [
+                'interpolate',
+                ['linear'],
+                ['get', 'mag'],
+                2.5, '#38bdf8',
+                4.5, '#f59e0b',
+                6.0, '#ef4444',
+              ],
+              'circle-opacity': 0.28,
+            },
+          },
+          {
+            id: 'quakes-core',
+            type: 'circle',
+            source: 'quakes',
+            paint: {
+              'circle-radius': ['interpolate', ['linear'], ['get', 'mag'], 2.5, 3, 5, 6, 7, 11],
+              'circle-color': [
+                'interpolate',
+                ['linear'],
+                ['get', 'mag'],
+                2.5, '#38bdf8',
+                4.5, '#f59e0b',
+                6.0, '#ef4444',
+              ],
+              'circle-stroke-color': '#ffffff',
+              'circle-stroke-width': 1,
+            },
+          },
+          {
+            id: 'events-core',
+            type: 'circle',
+            source: 'events',
+            paint: {
+              'circle-radius': 6,
+              'circle-color': '#fb923c',
+              'circle-stroke-color': '#fef3c7',
+              'circle-stroke-width': 1.5,
+            },
+          },
+        ],
+      },
+    });
+
+    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+
+    map.on('load', () => {
+      mapLoadedRef.current = true;
+    });
+
+    map.on('click', (e) => {
+      const features = map.queryRenderedFeatures(e.point, {
+        layers: ['quakes-core', 'events-core'],
+      });
+      const hit = features[0];
+      if (hit?.layer.id === 'quakes-core' && hit.properties) {
+        const p = hit.properties as { place?: string; mag?: number; depth?: number; time?: string };
+        setInspected({
+          lat: e.lngLat.lat,
+          lon: e.lngLat.lng,
+          title: `M${Number(p.mag ?? 0).toFixed(1)} Earthquake`,
+          subtitle: `${p.place ?? ''} · Depth ${Number(p.depth ?? 0).toFixed(0)} km`,
+        });
+        return;
+      }
+      if (hit?.layer.id === 'events-core' && hit.properties) {
+        const p = hit.properties as { title?: string; category?: string };
+        setInspected({
+          lat: e.lngLat.lat,
+          lon: e.lngLat.lng,
+          title: p.title ?? 'Natural Event',
+          subtitle: p.category ?? 'NASA EONET',
+        });
+        return;
+      }
+
+      const clickLat = e.lngLat.lat;
+      const clickLon = e.lngLat.lng;
+      setInspected({ lat: clickLat, lon: clickLon, loading: true });
+      apiGet<Forecast>(`/forecast?lat=${clickLat.toFixed(4)}&lon=${clickLon.toFixed(4)}`)
+        .then((fc) => {
+          setInspected({ lat: clickLat, lon: clickLon, forecast: fc, loading: false });
+        })
+        .catch(() => {
+          setInspected({
+            lat: clickLat,
+            lon: clickLon,
+            title: `${clickLat.toFixed(2)}°, ${clickLon.toFixed(2)}°`,
+            subtitle: 'Weather lookup unavailable',
+            loading: false,
+          });
+        });
+    });
+
+    mapRef.current = map;
+
+    return () => {
+      mapLoadedRef.current = false;
+      map.remove();
+      mapRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [engine]);
+
+  // Smoothly fly when observer or pin changes.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || engine !== 'native') return;
+    map.flyTo({ center: [lon, lat], zoom: Math.max(map.getZoom(), 4.8), duration: 900 });
+  }, [lat, lon, engine]);
+
+  // Swap basemap tiles (Dark Matter vs ESRI Satellite).
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || engine !== 'native') return;
+    const apply = (): void => {
+      const src = map.getSource('basemap') as maplibregl.RasterTileSource | undefined;
+      if (src && typeof src.setTiles === 'function') {
+        src.setTiles(basemap === 'dark' ? DARK_TILES : SAT_TILES);
+      }
+    };
+    if (map.isStyleLoaded()) apply();
+    else map.once('load', apply);
+  }, [basemap, engine]);
+
+  // Sync USGS Earthquakes & NASA EONET GeoJSON layers.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || engine !== 'native' || !hazards) return;
+    const apply = (): void => {
+      const qSrc = map.getSource('quakes') as maplibregl.GeoJSONSource | undefined;
+      if (qSrc) {
+        qSrc.setData({
+          type: 'FeatureCollection',
+          features: showQuakes
+            ? hazards.earthquakes.map((q) => ({
+                type: 'Feature',
+                geometry: { type: 'Point', coordinates: [q.lon, q.lat] },
+                properties: { id: q.id, mag: q.magnitude, place: q.place, depth: q.depthKm, time: q.time },
+              }))
+            : [],
+        });
+      }
+      const eSrc = map.getSource('events') as maplibregl.GeoJSONSource | undefined;
+      if (eSrc) {
+        eSrc.setData({
+          type: 'FeatureCollection',
+          features: showEvents
+            ? hazards.events.map((ev) => ({
+                type: 'Feature',
+                geometry: { type: 'Point', coordinates: [ev.lon, ev.lat] },
+                properties: { id: ev.id, title: ev.title, category: ev.category },
+              }))
+            : [],
+        });
+      }
+    };
+    if (map.isStyleLoaded()) apply();
+    else map.once('load', apply);
+  }, [hazards, showQuakes, showEvents, engine]);
+
+  // Sync RainViewer animated precipitation radar raster tile layer.
+  const activeFrame = radarFrames[frameIdx];
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || engine !== 'native') return;
+    const apply = (): void => {
+      if (map.getLayer('radar-layer')) map.removeLayer('radar-layer');
+      if (map.getSource('radar-src')) map.removeSource('radar-src');
+      if (!showRadar || !radar || !activeFrame) return;
+
+      const tileUrl = `${radar.host}${activeFrame.path}/256/{z}/{x}/{y}/2/1_1.png`;
+      map.addSource('radar-src', {
+        type: 'raster',
+        tiles: [tileUrl],
+        tileSize: 256,
+        maxzoom: 7,
+      });
+      map.addLayer(
+        {
+          id: 'radar-layer',
+          type: 'raster',
+          source: 'radar-src',
+          paint: { 'raster-opacity': 0.65, 'raster-fade-duration': 0 },
+        },
+        'quakes-glow',
+      );
+    };
+    if (map.isStyleLoaded()) apply();
+    else map.once('load', apply);
+  }, [radar, activeFrame, showRadar, engine]);
+
+  const windySrc = useMemo(() => {
     const params = new URLSearchParams({
       type: 'map',
       location: 'coordinates',
       metricRain: 'mm',
       metricTemp: '°C',
       metricWind: 'km/h',
-      zoom: String(zoom),
-      overlay,
+      zoom: '5',
+      overlay: windyOverlay,
       product: 'ecmwf',
       level: 'surface',
       lat: lat.toFixed(4),
       lon: lon.toFixed(4),
     });
     return `https://embed.windy.com/embed.html?${params.toString()}`;
-  }, [lat, lon, overlay, zoom]);
+  }, [lat, lon, windyOverlay]);
+
+  const frameTime = activeFrame ? formatShortUtcAndBangkok(activeFrame.time * 1000) : null;
 
   return (
-    <section className="flex flex-col rounded-lg border border-mission-edge bg-mission-panel/60 p-4">
-      <header className="mb-2 flex items-center justify-between gap-2">
-        <h2 className="font-mono text-xs uppercase tracking-widest text-slate-200">
-          Atmospheric map · ECMWF · {label}
-        </h2>
+    <section className="flex flex-col rounded-xl border border-mission-edge bg-mission-panel/70 p-3.5 shadow-lg sm:p-4">
+      <header className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="font-mono text-xs font-semibold uppercase tracking-widest text-slate-100">
+            Earth Command Map
+          </h2>
+          <div className="flex rounded-md border border-mission-edge bg-mission-bg/80 p-0.5 font-mono text-[10px]">
+            <button
+              type="button"
+              onClick={() => setEngine('native')}
+              aria-pressed={engine === 'native'}
+              className={`rounded px-2 py-0.5 ${
+                engine === 'native'
+                  ? 'bg-mission-accent/20 text-mission-accent'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Radar &amp; Hazards
+            </button>
+            <button
+              type="button"
+              onClick={() => setEngine('windy')}
+              aria-pressed={engine === 'windy'}
+              className={`rounded px-2 py-0.5 ${
+                engine === 'windy'
+                  ? 'bg-mission-accent/20 text-mission-accent'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Windy Wind Flow
+            </button>
+          </div>
+        </div>
         <StatusBadge status="REALTIME" />
       </header>
 
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap gap-1">
-          {OVERLAYS.map((ov) => (
-            <button
-              key={ov.id}
-              type="button"
-              onClick={() => setOverlay(ov.id)}
-              aria-pressed={overlay === ov.id}
-              className={`rounded-full border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider ${
-                overlay === ov.id
-                  ? 'border-mission-accent bg-mission-accent/15 text-mission-accent'
-                  : 'border-mission-edge text-slate-400 hover:bg-mission-edge/40'
-              }`}
-            >
-              {ov.label}
-            </button>
-          ))}
-        </div>
-        <div className="flex items-center gap-1 font-mono text-[10px]">
-          {[
-            { z: 4, label: 'Global' },
-            { z: 6, label: 'Region' },
-            { z: 9, label: 'Metro' },
-          ].map((preset) => (
-            <button
-              key={preset.z}
-              type="button"
-              onClick={() => setZoom(preset.z)}
-              aria-pressed={zoom === preset.z}
-              className={`rounded border px-1.5 py-0.5 text-[9px] uppercase ${
-                zoom === preset.z
-                  ? 'border-mission-accent bg-mission-accent/15 text-mission-accent'
-                  : 'border-mission-edge text-slate-400 hover:bg-mission-edge/40'
-              }`}
-            >
-              {preset.label}
-            </button>
-          ))}
-        </div>
-      </div>
+      {engine === 'native' ? (
+        <>
+          {/* Layer toggles */}
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">
+              <button
+                type="button"
+                onClick={() => setShowRadar((v) => !v)}
+                aria-pressed={showRadar}
+                className={`rounded-full border px-2.5 py-0.5 ${
+                  showRadar
+                    ? 'border-sky-400/70 bg-sky-500/15 text-sky-300'
+                    : 'border-mission-edge text-slate-400'
+                }`}
+              >
+                🌧 Rain Radar
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowQuakes((v) => !v)}
+                aria-pressed={showQuakes}
+                className={`rounded-full border px-2.5 py-0.5 ${
+                  showQuakes
+                    ? 'border-amber-400/70 bg-amber-500/15 text-amber-300'
+                    : 'border-mission-edge text-slate-400'
+                }`}
+              >
+                ◉ Quakes ({hazards?.earthquakes.length ?? 0})
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowEvents((v) => !v)}
+                aria-pressed={showEvents}
+                className={`rounded-full border px-2.5 py-0.5 ${
+                  showEvents
+                    ? 'border-orange-400/70 bg-orange-500/15 text-orange-300'
+                    : 'border-mission-edge text-slate-400'
+                }`}
+              >
+                🔥 EONET ({hazards?.events.length ?? 0})
+              </button>
+            </div>
+            <div className="flex gap-1 font-mono text-[10px]">
+              <button
+                type="button"
+                onClick={() => setBasemap('dark')}
+                className={`rounded border px-2 py-0.5 ${
+                  basemap === 'dark'
+                    ? 'border-mission-accent bg-mission-accent/15 text-mission-accent'
+                    : 'border-mission-edge text-slate-400'
+                }`}
+              >
+                Dark
+              </button>
+              <button
+                type="button"
+                onClick={() => setBasemap('satellite')}
+                className={`rounded border px-2 py-0.5 ${
+                  basemap === 'satellite'
+                    ? 'border-mission-accent bg-mission-accent/15 text-mission-accent'
+                    : 'border-mission-edge text-slate-400'
+                }`}
+              >
+                Satellite
+              </button>
+            </div>
+          </div>
 
-      <div className="overflow-hidden rounded border border-mission-edge">
-        <iframe
-          key={src}
-          src={src}
-          title="Windy weather map"
-          className="block h-[400px] w-full border-0"
-          loading="lazy"
-          referrerPolicy="no-referrer"
-        />
-      </div>
+          <div className="relative overflow-hidden rounded-lg border border-mission-edge bg-black">
+            <div ref={mapContainerRef} className="h-[320px] w-full sm:h-[430px]" />
 
-      <div className="mt-2 flex items-center justify-between font-mono text-[10px] text-slate-500">
-        <span>ECMWF synoptic model · click anywhere on map for point forecast</span>
-        <a
-          href={`https://www.windy.com/?${lat.toFixed(3)},${lon.toFixed(3)},${zoom}`}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="text-mission-accent underline"
-        >
-          open full Windy ↗
-        </a>
-      </div>
+            {/* Click-to-inspect overlay card */}
+            {inspected ? (
+              <div className="absolute bottom-3 left-3 right-3 z-10 max-w-sm rounded-lg border border-mission-edge bg-mission-panel/95 p-3 font-mono text-xs shadow-2xl backdrop-blur sm:right-auto">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    {inspected.loading ? (
+                      <div className="text-slate-300">Loading weather telemetry…</div>
+                    ) : inspected.forecast ? (
+                      <>
+                        <div className="font-semibold text-slate-100">
+                          {getWeatherName(inspected.forecast.current.weatherCode).icon}{' '}
+                          {inspected.forecast.current.temperatureC.toFixed(1)}°C ·{' '}
+                          {getWeatherName(inspected.forecast.current.weatherCode).name}
+                        </div>
+                        <div className="mt-0.5 text-[10px] text-slate-400">
+                          Wind {inspected.forecast.current.windKph.toFixed(0)} km/h
+                          {inspected.forecast.current.humidityPct !== undefined
+                            ? ` · RH ${inspected.forecast.current.humidityPct}%`
+                            : ''}
+                          {inspected.forecast.airQuality
+                            ? ` · AQI ${inspected.forecast.airQuality.usAqi}`
+                            : ''}
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="font-semibold text-amber-300">{inspected.title}</div>
+                        {inspected.subtitle ? (
+                          <div className="mt-0.5 text-[10px] text-slate-400">{inspected.subtitle}</div>
+                        ) : null}
+                      </>
+                    )}
+                    <div className="mt-1 text-[9px] text-slate-500">
+                      {inspected.lat.toFixed(3)}°, {inspected.lon.toFixed(3)}°
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setInspected(null)}
+                    className="rounded px-1.5 py-0.5 text-slate-400 hover:bg-mission-edge"
+                  >
+                    ✕
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPin({
+                      lat: inspected.lat,
+                      lon: inspected.lon,
+                      ...(inspected.title && { label: inspected.title }),
+                    });
+                    setInspected(null);
+                  }}
+                  className="mt-2 rounded border border-mission-accent/60 bg-mission-accent/15 px-2 py-0.5 text-[10px] text-mission-accent hover:bg-mission-accent/25"
+                >
+                  ◎ Pin for Forecast &amp; Satellite Disk
+                </button>
+              </div>
+            ) : null}
+          </div>
+
+          {/* Animated RainViewer timeline scrubber */}
+          {showRadar && radarFrames.length > 0 ? (
+            <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-lg border border-mission-edge bg-mission-bg/60 px-3 py-2 font-mono text-[10px] text-slate-300">
+              <button
+                type="button"
+                onClick={() => setPlaying((p) => !p)}
+                className="rounded border border-mission-accent/60 bg-mission-accent/15 px-2.5 py-1 text-[10px] font-semibold text-mission-accent hover:bg-mission-accent/25"
+              >
+                {playing ? '❚❚ Pause' : '▶ Animate Radar'}
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={Math.max(0, radarFrames.length - 1)}
+                value={frameIdx}
+                onChange={(e) => {
+                  setPlaying(false);
+                  setFrameIdx(Number(e.target.value));
+                }}
+                aria-label="Radar time frame"
+                className="min-w-[120px] flex-1"
+              />
+              {frameTime ? (
+                <span className="text-slate-400">
+                  {frameTime.utc} · <strong className="text-slate-200">{frameTime.bangkok}</strong>
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+
+          <div className="mt-1.5 flex flex-wrap justify-between gap-1 font-mono text-[10px] text-slate-500">
+            <span>Tap anywhere on map for instant weather &amp; AQI · click rings for quake/event telemetry</span>
+            <span>RainViewer · USGS · NASA EONET</span>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="mb-2 flex flex-wrap gap-1 font-mono text-[10px]">
+            {(
+              [
+                ['wind', 'Wind Flow'],
+                ['rain', 'Rain & Thunder'],
+                ['temp', 'Temperature'],
+                ['pressure', 'Isobars'],
+                ['waves', 'Ocean Waves'],
+              ] as Array<[WindyOverlay, string]>
+            ).map(([id, lbl]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setWindyOverlay(id)}
+                className={`rounded-full border px-2.5 py-0.5 ${
+                  windyOverlay === id
+                    ? 'border-mission-accent bg-mission-accent/15 text-mission-accent'
+                    : 'border-mission-edge text-slate-400'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+          <div className="overflow-hidden rounded-lg border border-mission-edge">
+            <iframe
+              key={windySrc}
+              src={windySrc}
+              title="Windy ECMWF flow map"
+              className="block h-[340px] w-full border-0 sm:h-[430px]"
+              loading="lazy"
+              referrerPolicy="no-referrer"
+            />
+          </div>
+        </>
+      )}
     </section>
   );
 }

@@ -28,6 +28,7 @@ import {
   PolylineGlowMaterialProperty,
   ScreenSpaceEventHandler,
   ScreenSpaceEventType,
+  UrlTemplateImageryProvider,
   Viewer,
   Math as CMath,
   type Entity,
@@ -112,6 +113,9 @@ export function SatelliteGlobeInner(): JSX.Element {
   const [passes, setPasses] = useState<SatellitePass[]>([]);
   const [telemetry, setTelemetry] = useState<LiveSatTelemetry | null>(null);
   const [tleVersion, setTleVersion] = useState(0);
+  const [basemap, setBasemap] = useState<'satellite' | 'dark' | 'streets'>('satellite');
+  const [mobileControlsOpen, setMobileControlsOpen] = useState(false);
+  const [mobileGlobeInteractive, setMobileGlobeInteractive] = useState(false);
 
   // Refs synced with reactive state so the single RAF loop never restarts on re-renders.
   const observerRef = useRef({ lat: location.lat, lon: location.lon });
@@ -168,9 +172,9 @@ export function SatelliteGlobeInner(): JSX.Element {
     try {
       const viewer = new Viewer(containerRef.current, {
         baseLayer: new ImageryLayer(
-          new OpenStreetMapImageryProvider({
-            url: 'https://tile.openstreetmap.org/',
-            credit: '© OpenStreetMap contributors',
+          new UrlTemplateImageryProvider({
+            url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+            credit: 'Imagery © Esri',
           }),
           {},
         ),
@@ -289,6 +293,34 @@ export function SatelliteGlobeInner(): JSX.Element {
     starlinkColRef.current = col;
     starlinkRecsRef.current = pairs;
   }, [showStarlink, starlinkSwarm]);
+
+  // Swap Cesium globe basemap (Satellite / Dark Tactical / OSM Streets).
+  const initialBasemapDoneRef = useRef(false);
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer) return;
+    if (!initialBasemapDoneRef.current) {
+      initialBasemapDoneRef.current = true;
+      return;
+    }
+    const provider =
+      basemap === 'satellite'
+        ? new UrlTemplateImageryProvider({
+            url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+            credit: 'Imagery © Esri',
+          })
+        : basemap === 'dark'
+          ? new UrlTemplateImageryProvider({
+              url: 'https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png',
+              credit: '© CARTO © OpenStreetMap',
+            })
+          : new OpenStreetMapImageryProvider({
+              url: 'https://tile.openstreetmap.org/',
+              credit: '© OpenStreetMap contributors',
+            });
+    viewer.imageryLayers.removeAll();
+    viewer.imageryLayers.addImageryProvider(provider);
+  }, [basemap]);
 
   // Respond to external flyTo requests (e.g. "Fly to Pad" from LaunchTracker).
   useEffect(() => {
@@ -654,12 +686,59 @@ export function SatelliteGlobeInner(): JSX.Element {
         <div className="relative">
           <div
             ref={containerRef}
-            className="aspect-square w-full overflow-hidden rounded border border-mission-edge bg-black lg:aspect-auto lg:h-[600px]"
+            className="h-[340px] w-full overflow-hidden rounded-lg border border-mission-edge bg-black sm:h-[480px] lg:h-[580px]"
           />
 
-          {/* Floating live telemetry HUD for selected satellite */}
+          {/* Basemap quick-switcher (top-right) */}
+          <div className="absolute right-2 top-2 z-20 flex gap-1 rounded-md border border-mission-edge/90 bg-mission-panel/85 p-0.5 font-mono text-[9px] backdrop-blur">
+            {(
+              [
+                ['satellite', 'Satellite'],
+                ['dark', 'Dark'],
+                ['streets', 'Streets'],
+              ] as const
+            ).map(([id, lbl]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setBasemap(id)}
+                className={`rounded px-2 py-0.5 uppercase ${
+                  basemap === id
+                    ? 'bg-mission-accent/20 text-mission-accent'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+
+          {/* Mobile touch scroll guard: prevents 3D globe from trapping vertical scroll on phones */}
+          {!mobileGlobeInteractive ? (
+            <div className="absolute inset-0 z-10 flex items-end justify-end p-2.5 lg:hidden">
+              <button
+                type="button"
+                onClick={() => setMobileGlobeInteractive(true)}
+                className="rounded-full border border-mission-accent/70 bg-mission-panel/90 px-3 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-mission-accent shadow-lg backdrop-blur"
+              >
+                Tap to rotate 3D globe
+              </button>
+            </div>
+          ) : (
+            <div className="absolute bottom-2.5 right-2.5 z-10 lg:hidden">
+              <button
+                type="button"
+                onClick={() => setMobileGlobeInteractive(false)}
+                className="rounded-full border border-mission-warn/70 bg-mission-panel/90 px-3 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-mission-warn shadow-lg backdrop-blur"
+              >
+                Done rotating (scroll page)
+              </button>
+            </div>
+          )}
+
+          {/* Desktop floating live telemetry HUD for selected satellite */}
           {telemetry ? (
-            <div className="pointer-events-auto absolute left-2 top-2 z-10 max-w-[270px] rounded border border-mission-edge/90 bg-mission-panel/90 p-2.5 font-mono text-[10px] backdrop-blur">
+            <div className="pointer-events-auto absolute left-2 top-2 z-10 hidden max-w-[270px] rounded-lg border border-mission-edge/90 bg-mission-panel/90 p-2.5 font-mono text-[10px] backdrop-blur sm:block">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-semibold uppercase tracking-wider text-mission-accent">
                   {telemetry.label} · #{telemetry.catnr}
@@ -698,9 +777,41 @@ export function SatelliteGlobeInner(): JSX.Element {
           ) : null}
         </div>
 
+        {/* Mobile telemetry strip (below globe so it never obscures the Earth on phones) */}
+        {telemetry ? (
+          <div className="rounded-lg border border-mission-edge bg-mission-bg/70 p-2.5 font-mono text-[10px] sm:hidden">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-mission-accent">
+                {telemetry.label} · #{telemetry.catnr}
+              </span>
+              <button
+                type="button"
+                onClick={() => setFollowSat(!followSat)}
+                className={`rounded border px-2 py-0.5 text-[9px] uppercase ${
+                  followSat
+                    ? 'border-mission-live bg-mission-live/20 text-mission-live'
+                    : 'border-mission-edge text-slate-300'
+                }`}
+              >
+                {followSat ? '● tracking' : 'follow'}
+              </button>
+            </div>
+            <div className="mt-1.5 grid grid-cols-3 gap-1 text-slate-300">
+              <span>LAT {telemetry.lat.toFixed(1)}°</span>
+              <span>LON {telemetry.lon.toFixed(1)}°</span>
+              <span>ALT {telemetry.altKm.toFixed(0)} km</span>
+              <span>VEL {telemetry.velocityKms.toFixed(1)} km/s</span>
+              <span>PER {telemetry.periodMin.toFixed(0)}m</span>
+              <span>
+                EL {telemetry.elevationDeg !== undefined ? `${telemetry.elevationDeg.toFixed(0)}°` : '—'}
+              </span>
+            </div>
+          </div>
+        ) : null}
+
         {/* Orbital Time-Warp Scrubber */}
-        <div className="flex flex-wrap items-center gap-2 rounded border border-mission-edge bg-mission-bg/60 px-3 py-2 font-mono text-[10px] text-slate-400">
-          <span className="uppercase tracking-wider text-slate-300">orbital time warp</span>
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-mission-edge bg-mission-bg/60 px-3 py-2 font-mono text-[10px] text-slate-400">
+          <span className="uppercase tracking-wider text-slate-300">time warp</span>
           <input
             type="range"
             min={-120}
@@ -709,11 +820,11 @@ export function SatelliteGlobeInner(): JSX.Element {
             value={timeOffsetMin}
             onChange={(e) => setTimeOffsetMin(Number(e.target.value))}
             aria-label="orbital time warp minutes"
-            className="min-w-[140px] flex-1"
+            className="min-w-[120px] flex-1"
           />
           <span className={timeOffsetMin === 0 ? 'text-mission-live' : 'text-mission-warn'}>
             {timeOffsetMin === 0
-              ? 'LIVE NOW'
+              ? 'LIVE'
               : `${timeOffsetMin > 0 ? '+' : ''}${(timeOffsetMin / 60).toFixed(1)}h`}
           </span>
           {timeOffsetMin !== 0 ? (
@@ -722,7 +833,7 @@ export function SatelliteGlobeInner(): JSX.Element {
               onClick={() => setTimeOffsetMin(0)}
               className="rounded border border-mission-accent/60 px-1.5 py-0.5 text-[9px] uppercase text-mission-accent hover:bg-mission-accent/20"
             >
-              reset live
+              reset
             </button>
           ) : null}
           <span className="ml-auto hidden text-slate-500 sm:inline">
@@ -731,7 +842,17 @@ export function SatelliteGlobeInner(): JSX.Element {
         </div>
       </div>
 
-      <aside className="flex flex-col gap-2.5 text-xs text-slate-300">
+      {/* Mobile collapse header for controls */}
+      <button
+        type="button"
+        onClick={() => setMobileControlsOpen((v) => !v)}
+        className="flex items-center justify-between rounded-lg border border-mission-edge bg-mission-bg/70 px-3 py-2 font-mono text-xs uppercase tracking-wider text-slate-200 lg:hidden"
+      >
+        <span>Satellites, Starlink &amp; Passes ({activePresets.length} tracked)</span>
+        <span>{mobileControlsOpen ? '▴' : '▾'}</span>
+      </button>
+
+      <aside className={`${mobileControlsOpen ? 'flex' : 'hidden'} flex-col gap-2.5 text-xs text-slate-300 lg:flex`}>
         {/* Tracked Satellite Selector + Overlays */}
         <section className="rounded border border-mission-edge bg-mission-bg/40 p-2.5">
           <div className="mb-1.5 font-mono text-[10px] uppercase tracking-wider text-slate-400">

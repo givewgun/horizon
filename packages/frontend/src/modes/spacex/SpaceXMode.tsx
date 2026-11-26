@@ -552,8 +552,8 @@ export function SpaceXMode(): JSX.Element {
           {data.boosters.length === 0 ? (
             <div className="text-xs text-slate-500">No booster serial data returned yet.</div>
           ) : (
-            <div className="max-h-[540px] overflow-y-auto pr-1">
-              <table className="w-full border-collapse font-mono text-[11px]">
+            <div className="max-h-[540px] overflow-x-auto overflow-y-auto pr-1">
+              <table className="w-full min-w-[420px] border-collapse font-mono text-[11px]">
                 <thead className="sticky top-0 bg-mission-panel text-[9px] uppercase tracking-wider text-slate-400">
                   <tr className="border-b border-mission-edge">
                     <th className="py-1.5 text-left">Core</th>
