@@ -398,6 +398,40 @@ export interface RadarMeta {
   fetchedAt: string;
 }
 
+// ---------- Live Airspace / ADS-B ----------
+export interface Aircraft {
+  hex: string;
+  callsign: string;
+  registration?: string;
+  aircraftType?: string;
+  lat: number;
+  lon: number;
+  /** Barometric altitude in feet (0 when on ground) */
+  altitudeFt: number;
+  onGround: boolean;
+  /** Ground speed in knots */
+  groundSpeedKts: number;
+  /** Track / heading in degrees clockwise from north (0..360) */
+  trackDeg: number;
+  /** Vertical rate in ft/min (positive = climbing, negative = descending) */
+  verticalRateFpm?: number;
+  squawk?: string;
+  emergency?: string;
+  /** Distance from requested observer in kilometers */
+  distanceKm: number;
+  /** Bearing from requested observer in degrees (0..360) */
+  bearingDeg: number;
+}
+
+export interface AirspaceSnapshot {
+  center: GeoPoint;
+  radiusNm: number;
+  total: number;
+  aircraft: Aircraft[];
+  source: 'adsb.lol' | 'adsb.fi';
+  fetchedAt: string;
+}
+
 // ---------- SpaceX Command Center ----------
 export type PadWeatherVerdict = 'GO' | 'CAUTION' | 'NO-GO';
 

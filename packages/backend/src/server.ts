@@ -20,6 +20,7 @@ import { HazardsClient } from './proxy/hazards.js';
 import { DeepSpaceClient } from './proxy/deepspace.js';
 import { SpaceXClient } from './proxy/spacex.js';
 import { RadarClient } from './proxy/radar.js';
+import { AdsbClient } from './proxy/adsb.js';
 import { openAlertStore, type AlertStore } from './store/db.js';
 import { startTelegramBot, type BotHandle } from './bot/index.js';
 
@@ -49,6 +50,7 @@ async function main(): Promise<void> {
   const imagery = new ImageryClient();
   const hazards = new HazardsClient();
   const radar = new RadarClient();
+  const adsb = new AdsbClient();
 
   const earthDeps: Parameters<typeof registerStubRoutes>[1] = {
     openmeteo,
@@ -57,6 +59,7 @@ async function main(): Promise<void> {
     hazards,
     youtube,
     radar,
+    adsb,
     features: cfg.features,
     ...(cfg.features.openWeather && { openweathermap: new OpenWeatherMapClient(cfg.OPENWEATHER_KEY) }),
     ...(cfg.features.windy && { windy: new WindyClient(cfg.WINDY_KEY) }),

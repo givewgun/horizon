@@ -13,7 +13,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import type { EarthHazards, Forecast, RadarMeta } from '@horizon/shared';
+import type { AirspaceSnapshot, EarthHazards, Forecast, RadarMeta } from '@horizon/shared';
 import { apiGet } from '../../lib/api.js';
 import { useLocation } from '../../context/LocationContext.js';
 import { useGlobeStore } from '../../lib/globeStore.js';
@@ -49,6 +49,7 @@ export function WeatherMap(): JSX.Element {
   const [engine, setEngine] = useState<MapEngine>('native');
   const [basemap, setBasemap] = useState<Basemap>('dark');
   const [showRadar, setShowRadar] = useState(true);
+  const [showFlights, setShowFlights] = useState(true);
   const [showQuakes, setShowQuakes] = useState(true);
   const [showEvents, setShowEvents] = useState(true);
   const [playing, setPlaying] = useState(false);
@@ -72,6 +73,15 @@ export function WeatherMap(): JSX.Element {
     queryFn: () => apiGet<EarthHazards>('/hazards'),
     staleTime: 2 * 60_000,
     refetchInterval: 2 * 60_000,
+  });
+
+  const { data: airspace } = useQuery<AirspaceSnapshot>({
+    queryKey: ['airspace-map', lat.toFixed(2), lon.toFixed(2)],
+    queryFn: () =>
+      apiGet<AirspaceSnapshot>(`/airspace?lat=${lat.toFixed(4)}&lon=${lon.toFixed(4)}&radiusNm=150`),
+    enabled: showFlights && engine === 'native',
+    staleTime: 10_000,
+    refetchInterval: 15_000,
   });
 
   const radarFrames = useMemo(
@@ -120,6 +130,10 @@ export function WeatherMap(): JSX.Element {
             data: { type: 'FeatureCollection', features: [] },
           },
           events: {
+            type: 'geojson',
+            data: { type: 'FeatureCollection', features: [] },
+          },
+          flights: {
             type: 'geojson',
             data: { type: 'FeatureCollection', features: [] },
           },
@@ -172,6 +186,17 @@ export function WeatherMap(): JSX.Element {
               'circle-stroke-width': 1.5,
             },
           },
+          {
+            id: 'flights-core',
+            type: 'circle',
+            source: 'flights',
+            paint: {
+              'circle-radius': 4.5,
+              'circle-color': '#34d399',
+              'circle-stroke-color': '#ecfdf5',
+              'circle-stroke-width': 1.2,
+            },
+          },
         ],
       },
     });
@@ -184,9 +209,19 @@ export function WeatherMap(): JSX.Element {
 
     map.on('click', (e) => {
       const features = map.queryRenderedFeatures(e.point, {
-        layers: ['quakes-core', 'events-core'],
+        layers: ['flights-core', 'quakes-core', 'events-core'],
       });
       const hit = features[0];
+      if (hit?.layer.id === 'flights-core' && hit.properties) {
+        const p = hit.properties as { callsign?: string; type?: string; alt?: number; gs?: number; track?: number };
+        setInspected({
+          lat: e.lngLat.lat,
+          lon: e.lngLat.lng,
+          title: `✈ ${p.callsign ?? 'Aircraft'}${p.type ? ` (${p.type})` : ''}`,
+          subtitle: `Alt ${Number(p.alt ?? 0).toLocaleString()} ft · ${Number(p.gs ?? 0)} kts · Hdg ${Number(p.track ?? 0)}°`,
+        });
+        return;
+      }
       if (hit?.layer.id === 'quakes-core' && hit.properties) {
         const p = hit.properties as { place?: string; mag?: number; depth?: number; time?: string };
         setInspected({
@@ -293,6 +328,36 @@ export function WeatherMap(): JSX.Element {
     else map.once('load', apply);
   }, [hazards, showQuakes, showEvents, engine]);
 
+  // Sync live ADS-B aircraft layer on the Earth Command Map.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || engine !== 'native') return;
+    const apply = (): void => {
+      const fSrc = map.getSource('flights') as maplibregl.GeoJSONSource | undefined;
+      if (!fSrc) return;
+      fSrc.setData({
+        type: 'FeatureCollection',
+        features:
+          showFlights && airspace
+            ? airspace.aircraft.map((ac) => ({
+                type: 'Feature',
+                geometry: { type: 'Point', coordinates: [ac.lon, ac.lat] },
+                properties: {
+                  hex: ac.hex,
+                  callsign: ac.callsign,
+                  type: ac.aircraftType ?? '',
+                  alt: ac.altitudeFt,
+                  gs: ac.groundSpeedKts,
+                  track: ac.trackDeg,
+                },
+              }))
+            : [],
+      });
+    };
+    if (map.isStyleLoaded()) apply();
+    else map.once('load', apply);
+  }, [airspace, showFlights, engine]);
+
   // Sync RainViewer animated precipitation radar raster tile layer.
   const activeFrame = radarFrames[frameIdx];
   useEffect(() => {
@@ -396,6 +461,18 @@ export function WeatherMap(): JSX.Element {
                 }`}
               >
                 🌧 Rain Radar
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowFlights((v) => !v)}
+                aria-pressed={showFlights}
+                className={`rounded-full border px-2.5 py-0.5 ${
+                  showFlights
+                    ? 'border-emerald-400/70 bg-emerald-500/15 text-emerald-300'
+                    : 'border-mission-edge text-slate-400'
+                }`}
+              >
+                ✈ Flights ({airspace?.total ?? 0})
               </button>
               <button
                 type="button"

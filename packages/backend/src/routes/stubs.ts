@@ -5,6 +5,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import type {
+  AirspaceSnapshot,
   ApiOk,
   ApiResult,
   EarthHazards,
@@ -24,6 +25,7 @@ import { curatedWebcams } from '../proxy/windy.js';
 import type { HazardsClient } from '../proxy/hazards.js';
 import type { YouTubeLiveClient } from '../proxy/youtube.js';
 import type { RadarClient } from '../proxy/radar.js';
+import type { AdsbClient } from '../proxy/adsb.js';
 
 const ok = <T,>(data: T, status: ApiOk<T>['status'] = 'SNAPSHOT', ageMs?: number): ApiOk<T> =>
   ageMs && ageMs > 0 ? { ok: true, data, status, ageMs } : { ok: true, data, status };
@@ -42,6 +44,7 @@ export interface EarthDeps {
   hazards: HazardsClient;
   youtube: YouTubeLiveClient;
   radar: RadarClient;
+  adsb: AdsbClient;
   features: {
     openWeather: boolean;
     windy: boolean;
@@ -247,6 +250,27 @@ export function registerStubRoutes(app: FastifyInstance, deps: EarthDeps): void 
       return reply.code(502).send(err('radar metadata unavailable', 'RADAR_DOWN'));
     }
   });
+
+  app.get<{ Querystring: { lat?: string; lon?: string; radiusNm?: string } }>(
+    '/api/airspace',
+    async (req, reply) => {
+      const lat = parseBounded(req.query.lat, BANGKOK.lat, -90, 90);
+      const lon = parseBounded(req.query.lon, BANGKOK.lon, -180, 180);
+      const radiusNm = parseBounded(req.query.radiusNm, 100, 10, 250);
+      if (lat === null || lon === null || radiusNm === null) {
+        return reply.code(400).send(err('invalid coordinates or radiusNm', 'BAD_COORDS'));
+      }
+      try {
+        const { data, ageMs } = await deps.adsb.nearby(lat, lon, radiusNm);
+        return ok<AirspaceSnapshot>(data, 'LIVE', ageMs);
+      } catch (e) {
+        const cached = deps.adsb.lastGood(lat, lon, radiusNm);
+        if (cached) return ok<AirspaceSnapshot>(cached.data, 'SNAPSHOT', cached.ageMs);
+        app.log.warn({ err: e }, 'adsb airspace fetch failed, no cache');
+        return reply.code(502).send(err('airspace radar unavailable', 'ADSB_DOWN'));
+      }
+    },
+  );
 
   app.get('/api/health', async () => ({ ok: true, ts: new Date().toISOString() }));
 
