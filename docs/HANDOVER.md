@@ -2,102 +2,49 @@
 
 > Overwritten at every phase boundary. Read this first if you're picking up the project cold.
 
-## Status: Phase 2 (EARTH mode) complete. Phase 3 (Telegram bot + polish) next.
+## Status: Phase 3 Complete + Full Command Center Overhaul
 
-> **Rev:** EARTH mode built with five panels: LocalForecast (Open-Meteo current + 24h + 7d), WeatherMap (MapLibre + RainViewer + OWM toggles), SatelliteImagery (RAMMB SLIDER + sector + product), CityWebcams (Windy grid + featured cities). Nominatim proxy replaces stubs for real geocoding (24h cache, throttled). OWM tile proxy added for weather layer overlays. maplibre-gl added to frontend.
+> **Rev:** All production-breaking backend and frontend bugs fixed, Phase 3 Telegram Launch Alert Bot completed and wired, and both SPACE and EARTH modes upgraded into a full Orbit & Atmosphere Command Center with live telemetry, deep-space ops, geostationary satellite disk imagery, air quality, and planetary hazards.
 
-## How to run (right now)
+## How to run
 
 ```bash
 pnpm install
-cp .env.example .env             # open keys optional for Phase 2 — only LL2/Nominatim/SWPC are key-free
-pnpm --filter @horizon/shared build   # build shared types before frontend/backend can typecheck
+cp .env.example .env             # All core feeds work key-free; TELEGRAM_* enables bot alerts
+pnpm --filter @horizon/shared build
 pnpm dev:backend                 # terminal 1 — Fastify on :8080
 pnpm dev:frontend                # terminal 2 — Vite on :5173 (proxies /api -> :8080)
 
-# OR full container:
+# OR full production container:
 docker compose up --build        # http://localhost:8080
 ```
 
-Verification (Phase 2 acceptance):
+## Major bugfixes shipped
 
-- `pnpm -r typecheck && pnpm -r test && pnpm -r lint` is clean.
-- Visit `/`, switch to EARTH mode. You see four panels:
-  1. **Weather map** — MapLibre GL with RainViewer radar base layer, OWM layer toggles (clouds/precip/wind/temp), click-anywhere popup shows current conditions from Open-Meteo. Open-Meteo status badge reflects feed health.
-  2. **Satellite imagery** — RAMMB SLIDER iframe, sector selector (Himawari/Asia default), product toggles (GeoColor/IR/Water Vapor), playback controls show frame counter.
-  3. **City webcams** — Grid of webcam thumbnails (from Windy or fallback list). Each thumbnail is clickable → player URL or YouTube fallback. Location-aware via Nominatim reverse geocode.
-  4. **Local forecast** — Current conditions (temp, wind, WMO code icon) + 24h hourly strip (temp, precip %) + 7-day daily (max/min temps, weather code, icon). All times shown in UTC + Bangkok. Open-Meteo status badge.
-- All panels render correct status badges (`LIVE` / `REALTIME` / `SNAPSHOT`).
-- Disabling network on Open-Meteo/Nominatim → panels degrade gracefully (cache fallback or `FeedFallback`).
-- `curl http://localhost:8080/api/forecast?lat=13.7563&lon=100.5018` returns a normalized Forecast payload.
-- `curl http://localhost:8080/api/geocode?q=tokyo` returns a ResolvedLocation (Bangkok default if offline).
-- `curl http://localhost:8080/api/geocode/reverse?lat=35.6762&lon=139.6503` reverse-geocodes a lat/lon.
-- `curl http://localhost:8080/api/weather/owm-tile/clouds/5/10/10.png` returns a PNG tile (503 if OPENWEATHER_KEY is missing).
+- **LL2 v2.3.0 schema bug:** Fixed `ll2.ts` reading legacy `vidURLs` instead of v2.3.0 `vid_urls` (webcasts were always empty in prod).
+- **NOAA SWPC dead URLs & schema flip:** Migrated 404 `/products/solar-wind/*` endpoints to live `/json/rtsw/rtsw_wind_1m.json` + `rtsw_mag_1m.json` (skipping null gaps, preferring `active: true`). Fixed modern object-array parsing for Kp (`Kp` / `kp`) and 3-day Kp forecast (which was previously returning empty). Cached global SWPC data once instead of re-fetching per latitude.
+- **Open-Meteo timezone & 24h window bug:** Converted naive local timestamps via `utc_offset_seconds` into true UTC ISO strings, sliced the *next* 24 hours from `current.time` (instead of midnight 00:00 of today), fixed 7-day calendar date drift, and completed all missing WMO snow/freezing-rain codes.
+- **Nominatim concurrency race & missing addresses:** Replaced racy sleep with a strict serialized promise queue (`>=1.1s` spacing) and added `addressdetails=1` to `/search`.
+- **Geostationary imagery:** Upgraded retired GOES-16 to operational GOES-19 (with fallback) and restored the real Geostationary Full-Disk viewer (Himawari-9 / GOES-19 / GOES-18) with orthographic "you are here" reticle.
+- **YouTube live detector & honest badges:** Rejected scheduled upcoming premieres (`isUpcoming: true`) and propagated actual `ApiOk.status` + `ageMs` to `StatusBadge` across LaunchTracker, SpaceWeather, LiveStreams, and LocalForecast.
+- **Cesium 3D globe leaks & perf:** Fixed `ScreenSpaceEventHandler` memory leak, eliminated inline RAF teardown thrashing, decoupled 2 Hz position ticks from 20s orbital-period-scaled ground tracks, parallelized TLE loading (`Promise.allSettled`), and replaced decommissioned INTEGRAL (27370) with Fermi (33053), XMM-Newton (25989), GOES-19 (60133), and Himawari-9 (41836).
+- **Night Sky astronomy bugs:** Fixed East/West mirror flip (upward-looking chart: East left, West right), zenith/pole `NaN` division-by-zero, clipped cardinal labels, frozen `Date.now()`, and canvas resize via `ResizeObserver`.
+- **Backend hardening:** Bounded LRU `TtlCache` (prevents OOM), strict query/param bounds validation on all routes, fixed duplicate Prometheus `service` label and wired `upstreamRequests`/`upstreamDuration`/`sqliteQueries`, fixed double SQLite query in `AlertStore.isSent`.
 
-## What works (added in Phase 2)
+## Command Center capabilities
 
-- Backend: `OpenMeteoClient`, `NominatimClient`, `OpenWeatherMapClient` proxies in `packages/backend/src/proxy/*.ts`.
-- Backend: `/api/forecast`, `/api/geocode`, `/api/geocode/reverse`, `/api/weather/owm-tile/:layer/:z/:x/:y.png` routes wired in `routes/stubs.ts`.
-- Backend: OWM tile proxy is feature-flagged on `OPENWEATHER_KEY`; missing key → clean 503 + fallback.
-- Frontend: `LocalForecast`, `WeatherMap`, `SatelliteImagery`, `CityWebcams` panels in `modes/earth/*.tsx`.
-- Frontend: `apiGetWithStatus<T>()` helper returns full `ApiResult<T>` envelope (for status badge propagation).
-- Frontend: MapLibre GL JS lazily imported in `WeatherMap` (click-anywhere popup + layer toggles).
-- Frontend deps: added `maplibre-gl@^4.5.0`.
-- Shared: `CurrentWeather`, `HourlyForecastPoint`, `DailyForecastPoint`, `Forecast` types already existed; used as-is.
-
-## What is stubbed
-
-- Telegram bot scheduler (Phase 3).
-- Webcam map pins on the weather map (deferred to Phase 3 polish).
-- ISS pass animation sync with clock slider (deferred to Phase 3 polish).
-
-## Phase 3 plan (your next concrete steps)
-
-In order:
-
-1. **Telegram bot scheduler** — Phase 2 endpoints return live data; Phase 3 wires the grammY scheduler + `leadWindow` / `selectLink` pure logic + tests. Runs every 5 min, fetches LL2 upcoming, dispatches deduplicated alerts at T-24h / T-1h / T-10m / liftoff.
-2. **Polish & mobile perf** — Cesium reduced-motion toggle, lower detail on mobile. ISS pass predictions bisect for entry/exit times (replaces naive 30s scan). Webcam map pins on WeatherMap.
-
-Tests to add in Phase 3:
-
-- `bot/scheduler.test.ts` — leadWindow logic + selectLink link preference (YT webcast if live, else launch page).
-- `bot/alerts.test.ts` — dedup logic, state transitions.
-
-## Known issues / gotchas
-
-- `pnpm install` is required after pulling — Phase 2 added `maplibre-gl` to `@horizon/frontend`.
-- RainViewer radar layer is added via a non-standard source (direct fetch of JSON). This works in dev but may need CORS verification in prod (it doesn't).
-- OWM tiles require the OPENWEATHER_KEY. If missing, the button is disabled and `/api/weather/owm-tile/*` returns 503. This is intentional.
-- Nominatim has a ≥1 req/s throttle enforced in the client. Burst requests will be delayed transparently.
-- The weather map does NOT display OWM tiles by default (the toggle is off) — click a layer button to enable it.
-- SatelliteImagery uses an iframe to RAMMB SLIDER. The SLIDER is a third-party tool; frame controls are cosmetic (next/prev/play).
-- Webcam thumbnails are from Windy API; if the key is missing, the grid shows the fallback list (no live data).
-
-## Deployment (Oracle VM via Cloudflare Tunnel)
-
-Unchanged from Phase 1. See ADR-0006.
-
-- Production compose: `docker-compose.prod.yml` (no host port, joins external `tunnel-gateway` network, container_name `horizon-app`).
-- Cloudflare Zero Trust Public Hostname: `horizon.givewgun.com → http://horizon-app:8080`.
-- CI deploys on push to `master`: `verify → docker build → ssh deploy`. The deploy job regenerates `.env.production` on the VM from GitHub Secrets every run.
-- Bootstrap a fresh VM with `scripts/oracle-vm-setup.sh <GITHUB_TOKEN>`. Idempotent — skips Docker + `tunnel-gateway` if already provisioned.
-- Required GitHub Secrets (Phase 2 additions): `OPENWEATHER_KEY` (optional, feature-flags OWM tiles), `WINDY_KEY` (optional, enables live webcams).
-
-## Useful local commands
-
-```bash
-# Run only backend tests
-pnpm --filter @horizon/backend test
-
-# Smoke test Open-Meteo
-pnpm --filter @horizon/backend exec tsx -e "import {OpenMeteoClient} from './src/proxy/openmeteo.ts'; new OpenMeteoClient().forecast(13.7563, 100.5018).then(r => console.log(JSON.stringify(r,null,2)))"
-
-# Smoke test Nominatim
-pnpm --filter @horizon/backend exec tsx -e "import {NominatimClient} from './src/proxy/nominatim.ts'; new NominatimClient('test').forward('Tokyo').then(r => console.log(JSON.stringify(r,null,2)))"
-
-# Tail the container
-docker compose logs -f horizon
-
-# Reset only the SQLite volume
-docker compose down && rm -f data/horizon.sqlite && docker compose up -d
-```
+- **Global Command Header:** Interactive city search (`/api/geocode`), Mission Hub quick-jump presets, GPS reverse-geocode, keyboard shortcuts (`1`/`2`/`/`/`Esc`), eco reduced-motion toggle, responsive mobile navigation, and a Live Mission Telemetry Ticker (Next Launch, ISS live telemetry, Solar Kp/G-scale, Crew in Orbit, M4.5+ Seismic count).
+- **SPACE Mode:**
+  - **3D Satellite Globe:** Live Telemetry Inspector HUD (lat/lon/alt/vel/period/FOV/look angles), Camera Follow mode, Horizon Visibility Footprints, Upcoming Launch Pad markers + "Fly to Pad", Orbital Time-Warp scrubber (`-2h` to `+6h`) synced with solar terminator, and bisected 1-second pass predictions in UTC + ICT.
+  - **Launch Tracker:** Provider filter chips, UTC + ICT times, launch window & thumbnails, Esc/backdrop drawer, and "Fly to Pad".
+  - **Space Weather:** NOAA R/S/G scale pills, Kp gauge + 3-day forecast, RTSW solar wind & IMF Bt/Bz, GOES X-ray, F10.7 flux, and live SWPC advisories.
+  - **Night Sky Planetarium:** Interactive layer toggles (Alt-Az grid, Milky Way, labels, Sun/Moon/Planets ephemerides + lunar phase %, and live overhead ISS/Tiangong/Hubble plotted via SGP4).
+  - **Live Downlink Streams:** Multi-source YouTube live detector with honest `LIVE` / `SNAPSHOT` badge.
+  - **Deep Space Ops:** NASA/JPL Near-Earth Asteroid close approaches (LD, diameter, velocity, UTC + ICT) + Humans in Space crew manifest.
+- **EARTH Mode:**
+  - **Atmospheric Map:** Windy ECMWF map with Horizon HUD overlay switcher (Wind/Rain/Temp/Clouds/Pressure/Waves/CO) and zoom presets.
+  - **Geostationary Full-Disk Satellite:** Real Himawari-9 / GOES-19 / GOES-18 GeoColor / IR / Water Vapor imagery with observer reticle.
+  - **Local Atmosphere & Air Quality:** Open-Meteo current + 24h + 7d + US AQI / PM2.5 / PM10 / UV + sunrise/sunset + humidity/pressure/clouds.
+  - **Planetary Hazards:** Live USGS M2.5+ Earthquakes (magnitude filters, tsunami badges, click-to-pin) + NASA EONET natural events (wildfires, storms, volcanoes).
+  - **Live Webcams:** Windy live webcam map with quick-jump featured city chips.
+- **Telegram Launch Alert Bot (Phase 3):** grammY bot wired in-process (`TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`) with 5-min scheduler, precision gates, `T-24h`/`T-1h`/`T-10m`/`liftoff` leads, non-empty `selectLink` policy, NET slip recovery, SQLite dedup, and `/next`, `/upcoming`, `/spaceweather`, `/status` commands.
