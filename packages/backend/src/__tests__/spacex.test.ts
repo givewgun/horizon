@@ -161,26 +161,50 @@ describe('SpaceX aggregator & weather commit engine', () => {
   });
 
   it('falls back to global upcoming SpaceX launches and never caches an empty manifest', async () => {
-    const sxLaunch = makeSpaceXLaunch({ id: 'from-global', name: 'Falcon 9 | From Global' });
-    const fakeLl2 = {
-      spacexUpcoming: vi.fn().mockRejectedValue(new Error('429 rate limited')),
-      spacexPrevious: vi.fn().mockRejectedValue(new Error('429 rate limited')),
-      starshipDashboard: vi.fn().mockRejectedValue(new Error('429 rate limited')),
-      lastGoodSpacexUpcoming: vi.fn().mockReturnValue(undefined),
-      lastGoodSpacexPrevious: vi.fn().mockReturnValue(undefined),
-      lastGoodStarshipDashboard: vi.fn().mockReturnValue(undefined),
-      lastGoodUpcoming: vi.fn().mockReturnValue({ data: [sxLaunch], ageMs: 1000 }),
-    } as unknown as LL2Client;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            current: {
+              time: '2026-11-26T14:00',
+              temperature_2m: 24,
+              wind_speed_10m: 12,
+              wind_gusts_10m: 18,
+              wind_direction_10m: 120,
+              cloud_cover: 15,
+              weather_code: 1,
+            },
+            hourly: { precipitation_probability: Array.from({ length: 24 }, () => 5) },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    );
 
-    const client = new SpaceXClient(fakeLl2);
-    const { data } = await client.dashboard();
-    expect(data.upcoming).toHaveLength(1);
-    expect(data.upcoming[0]!.id).toBe('from-global');
+    try {
+      const sxLaunch = makeSpaceXLaunch({ id: 'from-global', name: 'Falcon 9 | From Global' });
+      const fakeLl2 = {
+        spacexUpcoming: vi.fn().mockRejectedValue(new Error('429 rate limited')),
+        spacexPrevious: vi.fn().mockRejectedValue(new Error('429 rate limited')),
+        starshipDashboard: vi.fn().mockRejectedValue(new Error('429 rate limited')),
+        lastGoodSpacexUpcoming: vi.fn().mockReturnValue(undefined),
+        lastGoodSpacexPrevious: vi.fn().mockReturnValue(undefined),
+        lastGoodStarshipDashboard: vi.fn().mockReturnValue(undefined),
+        lastGoodUpcoming: vi.fn().mockReturnValue({ data: [sxLaunch], ageMs: 1000 }),
+      } as unknown as LL2Client;
 
-    // When even global fallback has nothing, must throw (not cache empty manifest).
-    (fakeLl2.lastGoodUpcoming as ReturnType<typeof vi.fn>).mockReturnValue(undefined);
-    const client2 = new SpaceXClient(fakeLl2);
-    await expect(client2.dashboard()).rejects.toThrow(/manifest/i);
-    expect(client2.lastGood()).toBeUndefined();
+      const client = new SpaceXClient(fakeLl2);
+      const { data } = await client.dashboard();
+      expect(data.upcoming).toHaveLength(1);
+      expect(data.upcoming[0]!.id).toBe('from-global');
+      expect(data.padsWeather).toHaveLength(SPACEX_PADS.length);
+
+      // When even global fallback has nothing, must throw (not cache empty manifest).
+      (fakeLl2.lastGoodUpcoming as ReturnType<typeof vi.fn>).mockReturnValue(undefined);
+      const client2 = new SpaceXClient(fakeLl2);
+      await expect(client2.dashboard()).rejects.toThrow(/manifest/i);
+      expect(client2.lastGood()).toBeUndefined();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });
