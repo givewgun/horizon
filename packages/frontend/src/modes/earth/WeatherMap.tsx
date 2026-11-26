@@ -34,7 +34,12 @@ interface InspectedPoint {
   loading?: boolean;
 }
 
-const DARK_TILES = ['https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png'];
+const DARK_TILES = [
+  'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+];
+const LABELS_TILES = [
+  'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
+];
 const SAT_TILES = [
   'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
 ];
@@ -123,7 +128,12 @@ export function WeatherMap(): JSX.Element {
             type: 'raster',
             tiles: DARK_TILES,
             tileSize: 256,
-            attribution: '© CARTO © OpenStreetMap',
+            attribution: '© Esri',
+          },
+          labels: {
+            type: 'raster',
+            tiles: LABELS_TILES,
+            tileSize: 256,
           },
           quakes: {
             type: 'geojson',
@@ -140,6 +150,7 @@ export function WeatherMap(): JSX.Element {
         },
         layers: [
           { id: 'basemap-layer', type: 'raster', source: 'basemap' },
+          { id: 'labels-layer', type: 'raster', source: 'labels', paint: { 'raster-opacity': 0.9 } },
           {
             id: 'quakes-glow',
             type: 'circle',

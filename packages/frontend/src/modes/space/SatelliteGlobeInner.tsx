@@ -303,23 +303,35 @@ export function SatelliteGlobeInner(): JSX.Element {
       initialBasemapDoneRef.current = true;
       return;
     }
-    const provider =
-      basemap === 'satellite'
-        ? new UrlTemplateImageryProvider({
-            url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-            credit: 'Imagery © Esri',
-          })
-        : basemap === 'dark'
-          ? new UrlTemplateImageryProvider({
-              url: 'https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png',
-              credit: '© CARTO © OpenStreetMap',
-            })
-          : new OpenStreetMapImageryProvider({
-              url: 'https://tile.openstreetmap.org/',
-              credit: '© OpenStreetMap contributors',
-            });
     viewer.imageryLayers.removeAll();
-    viewer.imageryLayers.addImageryProvider(provider);
+    if (basemap === 'satellite') {
+      viewer.imageryLayers.addImageryProvider(
+        new UrlTemplateImageryProvider({
+          url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+          credit: 'Imagery © Esri',
+        }),
+      );
+    } else if (basemap === 'dark') {
+      viewer.imageryLayers.addImageryProvider(
+        new UrlTemplateImageryProvider({
+          url: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+          credit: '© Esri',
+        }),
+      );
+      viewer.imageryLayers.addImageryProvider(
+        new UrlTemplateImageryProvider({
+          url: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
+          credit: '© Esri',
+        }),
+      );
+    } else {
+      viewer.imageryLayers.addImageryProvider(
+        new OpenStreetMapImageryProvider({
+          url: 'https://tile.openstreetmap.org/',
+          credit: '© OpenStreetMap contributors',
+        }),
+      );
+    }
   }, [basemap]);
 
   // Respond to external flyTo requests (e.g. "Fly to Pad" from LaunchTracker).
