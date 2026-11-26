@@ -77,6 +77,8 @@ interface GlobeState {
   toggleFootprints: () => void;
   showLaunchPads: boolean;
   toggleLaunchPads: () => void;
+  showStarlink: boolean;
+  toggleStarlink: () => void;
   /** Orbital time-warp offset in minutes (-120..+360). 0 = live now. */
   timeOffsetMin: number;
   setTimeOffsetMin: (min: number) => void;
@@ -120,6 +122,8 @@ export const useGlobeStore = create<GlobeState>((set) => ({
   toggleFootprints: () => set((s) => ({ showFootprints: !s.showFootprints })),
   showLaunchPads: true,
   toggleLaunchPads: () => set((s) => ({ showLaunchPads: !s.showLaunchPads })),
+  showStarlink: false,
+  toggleStarlink: () => set((s) => ({ showStarlink: !s.showStarlink })),
   timeOffsetMin: 0,
   setTimeOffsetMin: (min) => set({ timeOffsetMin: min }),
   reducedMotion: detectReducedMotion(),

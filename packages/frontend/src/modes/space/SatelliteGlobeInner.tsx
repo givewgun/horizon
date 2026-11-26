@@ -24,16 +24,18 @@ import {
   Ion,
   JulianDate,
   OpenStreetMapImageryProvider,
+  PointPrimitiveCollection,
   PolylineGlowMaterialProperty,
   ScreenSpaceEventHandler,
   ScreenSpaceEventType,
   Viewer,
   Math as CMath,
   type Entity,
+  type PointPrimitive,
 } from 'cesium';
 import 'cesium/Build/Cesium/Widgets/widgets.css';
 import type { SatRec } from 'satellite.js';
-import type { Launch, SatellitePass, TLE } from '@horizon/shared';
+import type { Launch, SatellitePass, StarlinkSwarm, TLE } from '@horizon/shared';
 import { apiGet } from '../../lib/api.js';
 import { useLocation } from '../../context/LocationContext.js';
 import { FeedFallback } from '../../components/common/FeedFallback.js';
@@ -78,6 +80,8 @@ export function SatelliteGlobeInner(): JSX.Element {
   const satrecsRef = useRef<Map<number, SatRec>>(new Map());
   const presetsRef = useRef<Map<number, SatPreset>>(new Map());
   const pinEntityRef = useRef<Entity | null>(null);
+  const starlinkColRef = useRef<PointPrimitiveCollection | null>(null);
+  const starlinkRecsRef = useRef<Array<{ rec: SatRec; pt: PointPrimitive }>>([]);
 
   const groups = useGlobeStore((s) => s.groups);
   const toggleGroup = useGlobeStore((s) => s.toggleGroup);
@@ -95,6 +99,8 @@ export function SatelliteGlobeInner(): JSX.Element {
   const toggleFootprints = useGlobeStore((s) => s.toggleFootprints);
   const showLaunchPads = useGlobeStore((s) => s.showLaunchPads);
   const toggleLaunchPads = useGlobeStore((s) => s.toggleLaunchPads);
+  const showStarlink = useGlobeStore((s) => s.showStarlink);
+  const toggleStarlink = useGlobeStore((s) => s.toggleStarlink);
   const timeOffsetMin = useGlobeStore((s) => s.timeOffsetMin);
   const setTimeOffsetMin = useGlobeStore((s) => s.setTimeOffsetMin);
   const reducedMotion = useGlobeStore((s) => s.reducedMotion);
@@ -126,6 +132,13 @@ export function SatelliteGlobeInner(): JSX.Element {
     queryKey: ['launches', 'upcoming'],
     queryFn: () => apiGet<Launch[]>('/launches/upcoming'),
     staleTime: 60_000,
+  });
+
+  const { data: starlinkSwarm, isFetching: starlinkLoading } = useQuery<StarlinkSwarm>({
+    queryKey: ['starlink', 'swarm'],
+    queryFn: () => apiGet<StarlinkSwarm>('/starlink/swarm'),
+    enabled: showStarlink,
+    staleTime: 60 * 60_000,
   });
 
   const activePresets = useMemo<SatPreset[]>(() => {
@@ -237,8 +250,45 @@ export function SatelliteGlobeInner(): JSX.Element {
       presets.clear();
       padEntitiesRef.current = [];
       pinEntityRef.current = null;
+      starlinkColRef.current = null;
+      starlinkRecsRef.current = [];
     };
   }, [setPin, setSelectedSat]);
+
+  // Live Starlink Swarm PointPrimitiveCollection (150 active Starlink shells at 60 FPS!).
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer) return;
+
+    if (starlinkColRef.current) {
+      viewer.scene.primitives.remove(starlinkColRef.current);
+      starlinkColRef.current = null;
+      starlinkRecsRef.current = [];
+    }
+    if (!showStarlink || !starlinkSwarm || starlinkSwarm.sample.length === 0) return;
+
+    const col = viewer.scene.primitives.add(new PointPrimitiveCollection()) as PointPrimitiveCollection;
+    const color = Color.fromCssColorString('#38bdf8').withAlpha(0.85);
+    const outline = Color.fromCssColorString('#e0f2fe').withAlpha(0.5);
+    const now = new Date(Date.now() + timeOffsetRef.current * 60_000);
+    const pairs: Array<{ rec: SatRec; pt: PointPrimitive }> = [];
+
+    for (const tle of starlinkSwarm.sample) {
+      const rec = tleToSatrec(tle);
+      const pos = propagateAt(rec, now);
+      if (!pos) continue;
+      const pt = col.add({
+        position: Cartesian3.fromDegrees(pos.lon, pos.lat, pos.altKm * 1000),
+        pixelSize: 3.5,
+        color,
+        outlineColor: outline,
+        outlineWidth: 0.5,
+      });
+      pairs.push({ rec, pt });
+    }
+    starlinkColRef.current = col;
+    starlinkRecsRef.current = pairs;
+  }, [showStarlink, starlinkSwarm]);
 
   // Respond to external flyTo requests (e.g. "Fly to Pad" from LaunchTracker).
   useEffect(() => {
@@ -519,6 +569,14 @@ export function SatelliteGlobeInner(): JSX.Element {
           }
         }
       }
+
+      // Propagate Starlink swarm PointPrimitives smoothly in real time (zero Entity overhead).
+      for (const item of starlinkRecsRef.current) {
+        const pos = propagateAt(item.rec, simNow);
+        if (pos) {
+          item.pt.position = Cartesian3.fromDegrees(pos.lon, pos.lat, pos.altKm * 1000);
+        }
+      }
     };
 
     raf = requestAnimationFrame(tick);
@@ -715,6 +773,22 @@ export function SatelliteGlobeInner(): JSX.Element {
               }`}
             >
               launch pads
+            </button>
+            <button
+              type="button"
+              onClick={toggleStarlink}
+              aria-pressed={showStarlink}
+              className={`rounded border px-2 py-0.5 font-mono text-[10px] ${
+                showStarlink
+                  ? 'border-orange-400 bg-orange-500/15 text-orange-300'
+                  : 'border-mission-edge text-slate-400 hover:border-orange-400/60'
+              }`}
+            >
+              {starlinkLoading
+                ? 'starlink…'
+                : showStarlink && starlinkSwarm
+                  ? `starlink (${starlinkSwarm.sample.length}/${starlinkSwarm.totalInCatalog.toLocaleString()})`
+                  : 'starlink swarm'}
             </button>
           </div>
         </section>

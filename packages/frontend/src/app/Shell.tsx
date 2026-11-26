@@ -8,6 +8,7 @@ import { useLocation } from '../context/LocationContext.js';
 import { useGlobeStore } from '../lib/globeStore.js';
 import { SpaceMode } from '../modes/space/SpaceMode.js';
 import { EarthMode } from '../modes/earth/EarthMode.js';
+import { SpaceXMode } from '../modes/spacex/SpaceXMode.js';
 import { apiGet } from '../lib/api.js';
 import { countdown, formatCountdown } from '../lib/time.js';
 
@@ -264,6 +265,7 @@ export function Shell(): JSX.Element {
       }
       if (e.key === '1') setMode('SPACE');
       if (e.key === '2') setMode('EARTH');
+      if (e.key === '3') setMode('SPACEX');
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -310,7 +312,7 @@ export function Shell(): JSX.Element {
       <main className="flex flex-1 flex-col overflow-hidden md:flex-row">
         <ModeSwitcher />
         <section className="flex-1 overflow-auto p-3 sm:p-4">
-          {mode === 'SPACE' ? <SpaceMode /> : <EarthMode />}
+          {mode === 'SPACE' ? <SpaceMode /> : mode === 'EARTH' ? <EarthMode /> : <SpaceXMode />}
         </section>
       </main>
     </div>

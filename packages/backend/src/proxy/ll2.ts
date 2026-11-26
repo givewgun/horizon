@@ -1,21 +1,21 @@
 /**
  * The Space Devs (Launch Library 2) proxy + normalizer.
  *
- * Upstream returns a `detailed` shape that's bigger than we want to ship to the
- * browser. `normalizeLaunch` projects it to the shared `Launch` type and is
- * the only thing the frontend ever sees, so any LL2 field rename only touches
- * this file.
- *
- * Supports both LL2 v2.3.0 (`vid_urls`, `image.image_url`) and legacy v2.2
- * (`vidURLs`, string `image`) schemas transparently.
+ * Projects detailed LL2 payloads into our shared `Launch` shape (including
+ * first-stage booster serials, flight counts, and landing zone/type/outcome)
+ * and serves both global upcoming feeds and SpaceX / Starship dedicated feeds.
  */
 
-import type { Launch, LaunchNetPrecision, Webcast } from '@horizon/shared';
+import type { Launch, LaunchNetPrecision, LaunchStage, Webcast } from '@horizon/shared';
 import { TtlCache } from './cache.js';
 import { fetchUpstream, UpstreamError } from './http.js';
 
 const UPCOMING_TTL_MS = 60_000;
 const DETAIL_TTL_MS = 30_000;
+const PREVIOUS_TTL_MS = 5 * 60_000;
+const STARSHIP_TTL_MS = 3 * 60_000;
+
+const SPACEX_LSP_ID = 121;
 
 const PRECISION_MAP: Record<string, LaunchNetPrecision> = {
   second: 'Second',
@@ -29,7 +29,11 @@ const PRECISION_MAP: Record<string, LaunchNetPrecision> = {
 
 interface LL2Pad {
   name?: string;
-  location?: { name?: string; country_code?: string; country?: { alpha_3_code?: string; alpha_2_code?: string } };
+  location?: {
+    name?: string;
+    country_code?: string;
+    country?: { alpha_3_code?: string; alpha_2_code?: string };
+  };
   latitude?: number | string | null;
   longitude?: number | string | null;
 }
@@ -44,7 +48,21 @@ interface LL2Image {
   image_url?: string;
   thumbnail_url?: string;
 }
-interface LL2Launch {
+interface LL2LauncherStage {
+  reused?: boolean | null;
+  launcher_flight_number?: number | null;
+  launcher?: {
+    serial_number?: string | null;
+    flights?: number | null;
+  } | null;
+  landing?: {
+    attempt?: boolean | null;
+    success?: boolean | null;
+    type?: { abbrev?: string; name?: string } | null;
+    landing_location?: { abbrev?: string; name?: string } | null;
+  } | null;
+}
+export interface LL2Launch {
   id?: string;
   name?: string;
   net?: string;
@@ -53,7 +71,10 @@ interface LL2Launch {
   net_precision?: { name?: string; abbrev?: string } | string;
   status?: { abbrev?: string; name?: string };
   launch_service_provider?: { name?: string; type?: { name?: string } | string };
-  rocket?: { configuration?: { name?: string; full_name?: string } };
+  rocket?: {
+    configuration?: { name?: string; full_name?: string };
+    launcher_stage?: LL2LauncherStage[];
+  };
   mission?: {
     name?: string;
     description?: string;
@@ -62,9 +83,7 @@ interface LL2Launch {
   };
   pad?: LL2Pad;
   webcast_live?: boolean;
-  /** LL2 v2.3.0 snake_case field */
   vid_urls?: LL2VidUrl[];
-  /** LL2 v2.2 legacy camelCase field */
   vidURLs?: LL2VidUrl[];
   weather_concerns?: string | null;
   image?: LL2Image | string | null;
@@ -73,6 +92,38 @@ interface LL2Launch {
 }
 interface LL2UpcomingEnvelope {
   results?: LL2Launch[];
+}
+
+export interface LL2StarshipDashboardRaw {
+  upcoming?: { launches?: LL2Launch[] };
+  previous?: { launches?: LL2Launch[] };
+  vehicles?: Array<{
+    serial_number?: string;
+    status?: { name?: string } | string;
+    flights?: number | null;
+    details?: string | null;
+  }>;
+  orbiters?: Array<{
+    serial_number?: string;
+    status?: { name?: string } | string;
+    flights?: number | null;
+    details?: string | null;
+  }>;
+  live_streams?: Array<{
+    title?: string;
+    url?: string;
+  }>;
+  road_closures?: Array<{
+    title?: string;
+    status?: { name?: string } | string;
+    window_start?: string;
+    window_end?: string;
+  }>;
+  notices?: Array<{
+    title?: string;
+    date?: string;
+    type?: { name?: string } | string;
+  }>;
 }
 
 function asNumber(v: unknown): number | undefined {
@@ -108,8 +159,40 @@ function pickWebcasts(raw: LL2VidUrl[] | undefined): Webcast[] {
       ...(typeof v.priority === 'number' && { priority: v.priority }),
     });
   }
-  // Lower priority number = higher importance in LL2.
   out.sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99));
+  return out;
+}
+
+function pickStages(raw: LL2LauncherStage[] | undefined): LaunchStage[] {
+  if (!Array.isArray(raw)) return [];
+  const out: LaunchStage[] = [];
+  for (const s of raw) {
+    if (!s || typeof s !== 'object') continue;
+    const serialRaw = s.launcher?.serial_number?.trim();
+    const serial = serialRaw && !/^unknown/i.test(serialRaw) ? serialRaw : undefined;
+    const flightNumber =
+      typeof s.launcher_flight_number === 'number' && s.launcher_flight_number > 0
+        ? s.launcher_flight_number
+        : typeof s.launcher?.flights === 'number' && s.launcher.flights > 0
+          ? s.launcher.flights
+          : undefined;
+    const landingLocation =
+      s.landing?.landing_location?.abbrev?.trim() ||
+      s.landing?.landing_location?.name?.trim() ||
+      undefined;
+    const landingType =
+      s.landing?.type?.abbrev?.trim() || s.landing?.type?.name?.trim() || undefined;
+    const stage: LaunchStage = {
+      ...(serial !== undefined && { serial }),
+      ...(flightNumber !== undefined && { flightNumber }),
+      ...(typeof s.reused === 'boolean' && { reused: s.reused }),
+      ...(landingLocation !== undefined && { landingLocation }),
+      ...(landingType !== undefined && { landingType }),
+      ...(typeof s.landing?.attempt === 'boolean' && { landingAttempt: s.landing.attempt }),
+      ...(s.landing?.success !== undefined && { landingSuccess: s.landing.success }),
+    };
+    if (Object.keys(stage).length > 0) out.push(stage);
+  }
   return out;
 }
 
@@ -123,7 +206,6 @@ function pickImageUrl(img: LL2Launch['image']): string | undefined {
 }
 
 function pickCanonicalUrl(src: LL2Launch): string | undefined {
-  // LL2's `url` field points to the API JSON endpoint in v2.3.0; prefer human web page if slug present.
   if (typeof src.slug === 'string' && src.slug.length > 0) {
     return `https://nextspaceflight.com/launches/details/?search=${encodeURIComponent(src.name ?? src.slug)}`;
   }
@@ -153,6 +235,7 @@ export function normalizeLaunch(src: LL2Launch): Launch {
     src.pad?.location?.country?.alpha_3_code ??
     src.pad?.location?.country?.alpha_2_code;
   const rawVids = Array.isArray(src.vid_urls) ? src.vid_urls : src.vidURLs;
+  const stages = pickStages(src.rocket?.launcher_stage);
   const imageUrl = pickImageUrl(src.image);
   const canonicalUrl = pickCanonicalUrl(src);
 
@@ -172,6 +255,7 @@ export function normalizeLaunch(src: LL2Launch): Launch {
       ...(providerType !== undefined && { type: providerType }),
     },
     rocket: { name: rocketName },
+    ...(stages.length > 0 && { stages }),
     ...(src.mission && {
       mission: {
         ...(src.mission.name !== undefined && { name: src.mission.name }),
@@ -203,7 +287,9 @@ export function normalizeLaunch(src: LL2Launch): Launch {
 
 export class LL2Client {
   private upcomingCache = new TtlCache<Launch[]>(UPCOMING_TTL_MS, 20);
+  private previousCache = new TtlCache<Launch[]>(PREVIOUS_TTL_MS, 20);
   private detailCache = new TtlCache<Launch>(DETAIL_TTL_MS, 100);
+  private starshipCache = new TtlCache<LL2StarshipDashboardRaw>(STARSHIP_TTL_MS, 4);
 
   constructor(private readonly base: string) {}
 
@@ -215,6 +301,38 @@ export class LL2Client {
       )) as LL2UpcomingEnvelope;
       const results = Array.isArray(json.results) ? json.results : [];
       return results.map(normalizeLaunch);
+    });
+  }
+
+  async spacexUpcoming(limit = 25): Promise<{ data: Launch[]; ageMs: number }> {
+    const key = `spacex:upcoming:${limit}`;
+    return this.upcomingCache.get(key, async () => {
+      const json = (await fetchUpstream(
+        `${this.base}/launches/upcoming/?lsp__id=${SPACEX_LSP_ID}&limit=${limit}&mode=detailed`,
+        { timeoutMs: 10_000 },
+      )) as LL2UpcomingEnvelope;
+      const results = Array.isArray(json.results) ? json.results : [];
+      return results.map(normalizeLaunch);
+    });
+  }
+
+  async spacexPrevious(limit = 30): Promise<{ data: Launch[]; ageMs: number }> {
+    const key = `spacex:previous:${limit}`;
+    return this.previousCache.get(key, async () => {
+      const json = (await fetchUpstream(
+        `${this.base}/launches/previous/?lsp__id=${SPACEX_LSP_ID}&limit=${limit}&mode=detailed`,
+        { timeoutMs: 10_000 },
+      )) as LL2UpcomingEnvelope;
+      const results = Array.isArray(json.results) ? json.results : [];
+      return results.map(normalizeLaunch);
+    });
+  }
+
+  async starshipDashboard(): Promise<{ data: LL2StarshipDashboardRaw; ageMs: number }> {
+    return this.starshipCache.get('starship:dashboard', async () => {
+      return (await fetchUpstream(`${this.base}/dashboard/starship/`, {
+        timeoutMs: 10_000,
+      })) as LL2StarshipDashboardRaw;
     });
   }
 
@@ -233,6 +351,18 @@ export class LL2Client {
 
   lastGoodUpcoming(limit = 20): { data: Launch[]; ageMs: number } | undefined {
     return this.upcomingCache.lastGood(`upcoming:${limit}`);
+  }
+
+  lastGoodSpacexUpcoming(limit = 25): { data: Launch[]; ageMs: number } | undefined {
+    return this.upcomingCache.lastGood(`spacex:upcoming:${limit}`);
+  }
+
+  lastGoodSpacexPrevious(limit = 30): { data: Launch[]; ageMs: number } | undefined {
+    return this.previousCache.lastGood(`spacex:previous:${limit}`);
+  }
+
+  lastGoodStarshipDashboard(): { data: LL2StarshipDashboardRaw; ageMs: number } | undefined {
+    return this.starshipCache.lastGood('starship:dashboard');
   }
 
   lastGoodDetail(id: string): { data: Launch; ageMs: number } | undefined {

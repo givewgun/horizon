@@ -11,6 +11,8 @@ import type {
   Launch,
   NearEarthObject,
   SpaceWeather,
+  SpaceXDashboard,
+  StarlinkSwarm,
   TLE,
 } from '@horizon/shared';
 import type { LL2Client } from '../proxy/ll2.js';
@@ -18,6 +20,7 @@ import type { SwpcClient } from '../proxy/swpc.js';
 import type { CelestrakClient } from '../proxy/celestrak.js';
 import type { YouTubeLiveClient, LiveLookup } from '../proxy/youtube.js';
 import type { DeepSpaceClient } from '../proxy/deepspace.js';
+import type { SpaceXClient } from '../proxy/spacex.js';
 
 interface Deps {
   ll2: LL2Client;
@@ -25,6 +28,7 @@ interface Deps {
   tle: CelestrakClient;
   youtube: YouTubeLiveClient;
   deepspace: DeepSpaceClient;
+  spacex: SpaceXClient;
 }
 
 function ok<T>(data: T, status: FeedStatus, ageMs?: number): ApiResult<T> {
@@ -137,6 +141,30 @@ export function registerSpaceRoutes(app: FastifyInstance, deps: Deps): void {
       if (cached) return ok<CrewManifest>(cached.data, 'SNAPSHOT', cached.ageMs);
       app.log.warn({ err: e }, 'crew manifest feed failed, no cache');
       return reply.code(502).send(err('crew manifest unavailable', 'CREW_DOWN'));
+    }
+  });
+
+  app.get('/api/spacex/dashboard', async (_req, reply) => {
+    try {
+      const { data, ageMs } = await deps.spacex.dashboard();
+      return ok<SpaceXDashboard>(data, 'REALTIME', ageMs);
+    } catch (e) {
+      const cached = deps.spacex.lastGood();
+      if (cached) return ok<SpaceXDashboard>(cached.data, 'SNAPSHOT', cached.ageMs);
+      app.log.warn({ err: e }, 'spacex dashboard failed, no cache');
+      return reply.code(502).send(err('SpaceX dashboard unavailable', 'SPACEX_DOWN'));
+    }
+  });
+
+  app.get('/api/starlink/swarm', async (_req, reply) => {
+    try {
+      const { data, ageMs } = await deps.tle.starlinkSwarm();
+      return ok<StarlinkSwarm>(data, 'SNAPSHOT', ageMs);
+    } catch (e) {
+      const cached = deps.tle.lastGoodStarlinkSwarm();
+      if (cached) return ok<StarlinkSwarm>(cached.data, 'SNAPSHOT', cached.ageMs);
+      app.log.warn({ err: e }, 'starlink swarm failed, no cache');
+      return reply.code(502).send(err('Starlink swarm unavailable', 'STARLINK_DOWN'));
     }
   });
 }

@@ -98,6 +98,20 @@ function LaunchRow({
           {t.utc} · {t.bangkok}
         </span>
       </div>
+      {launch.stages && launch.stages.length > 0 && launch.stages[0]?.serial ? (
+        <div className="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[9px]">
+          <span className="rounded border border-orange-400/40 bg-orange-500/10 px-1.5 py-0.5 text-orange-300">
+            {launch.stages[0].serial}
+            {launch.stages[0].flightNumber ? ` · F${launch.stages[0].flightNumber}` : ''}
+          </span>
+          {launch.stages[0].landingLocation ? (
+            <span className="rounded border border-mission-edge px-1.5 py-0.5 text-slate-300">
+              {launch.stages[0].landingType ? `${launch.stages[0].landingType} · ` : ''}
+              {launch.stages[0].landingLocation}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
       {launch.weatherConcerns ? (
         <div className="mt-1 text-[10px] text-mission-warn">
           weather: {launch.weatherConcerns}

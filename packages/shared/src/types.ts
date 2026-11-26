@@ -45,6 +45,20 @@ export interface LaunchStatus {
   name: string;
 }
 
+export interface LaunchStage {
+  /** Booster serial number, e.g. "B1082" or "Booster 22" */
+  serial?: string;
+  /** Flight number of this booster on this mission */
+  flightNumber?: number;
+  reused?: boolean;
+  /** Landing location abbrev, e.g. "ASOG", "JRTI", "OCISLY", "LZ-1", "LZ-4", "OLM-B" */
+  landingLocation?: string;
+  /** Landing type abbrev, e.g. "ASDS", "RTLS", "Catch", "Ocean" */
+  landingType?: string;
+  landingAttempt?: boolean;
+  landingSuccess?: boolean | null;
+}
+
 export interface Launch {
   id: string;
   name: string;
@@ -57,6 +71,8 @@ export interface Launch {
   status: LaunchStatus;
   provider: { name: string; type?: string };
   rocket: { name: string };
+  /** First-stage booster(s) & recovery details when published by LL2 */
+  stages?: LaunchStage[];
   mission?: {
     name?: string;
     description?: string;
@@ -355,6 +371,97 @@ export interface Webcam {
   thumbnailUrl?: string;
   location: { lat: number; lon: number; city?: string; country?: string };
   provider: 'windy' | 'youtube-fallback';
+}
+
+// ---------- SpaceX Command Center ----------
+export type PadWeatherVerdict = 'GO' | 'CAUTION' | 'NO-GO';
+
+export interface SpaceXPadWeather {
+  id: 'starbase' | 'lc39a' | 'slc40' | 'slc4e';
+  name: string;
+  site: string;
+  role: string;
+  lat: number;
+  lon: number;
+  temperatureC: number;
+  windKph: number;
+  windGustKph: number;
+  windDirectionDeg: number;
+  cloudCoverPct: number;
+  precipProbability: number;
+  weatherCode: number;
+  verdict: PadWeatherVerdict;
+  reasons: string[];
+  updatedAt: string;
+}
+
+export interface BoosterSummary {
+  serial: string;
+  vehicleType: 'Falcon 9' | 'Falcon Heavy' | 'Super Heavy';
+  maxFlight: number;
+  lastMission?: string;
+  lastLaunchAt?: string;
+  lastLandingZone?: string;
+  lastLandingType?: string;
+  lastLandingSuccess?: boolean | null;
+  upcomingMission?: string;
+  upcomingNet?: string;
+  upcomingLandingZone?: string;
+}
+
+export interface SpaceXStream {
+  title: string;
+  url: string;
+  videoId?: string;
+}
+
+export interface StarshipVehicle {
+  serial: string;
+  kind: 'Booster' | 'Ship';
+  status: string;
+  flights?: number;
+  details?: string;
+}
+
+export interface SpaceXNotice {
+  title: string;
+  from?: string;
+  to?: string;
+  status?: string;
+  kind: 'closure' | 'notice';
+}
+
+export interface SpaceXStats {
+  launchesLast30d: number;
+  avgDaysBetweenLaunches?: number;
+  recentLandingSuccesses: number;
+  recentLandingAttempts: number;
+  recentLandingSuccessRatePct?: number;
+  fleetHighFlightSerial?: string;
+  fleetHighFlightCount?: number;
+  landingZoneCounts: Record<string, number>;
+}
+
+export interface SpaceXDashboard {
+  upcoming: Launch[];
+  recent: Launch[];
+  boosters: BoosterSummary[];
+  padsWeather: SpaceXPadWeather[];
+  stats: SpaceXStats;
+  starship: {
+    upcoming: Launch[];
+    previous: Launch[];
+    vehicles: StarshipVehicle[];
+    streams: SpaceXStream[];
+    notices: SpaceXNotice[];
+  };
+  fetchedAt: string;
+}
+
+export interface StarlinkSwarm {
+  totalInCatalog: number;
+  sample: TLE[];
+  fetchedAt: string;
 }
 
 // ---------- System Status ----------

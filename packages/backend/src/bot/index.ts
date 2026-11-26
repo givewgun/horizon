@@ -9,6 +9,7 @@ import { Bot } from 'grammy';
 import type { FastifyBaseLogger } from 'fastify';
 import type { LL2Client } from '../proxy/ll2.js';
 import type { SwpcClient } from '../proxy/swpc.js';
+import type { SpaceXClient } from '../proxy/spacex.js';
 import type { AlertStore } from '../store/db.js';
 import { formatAlertTime, LaunchAlertEngine } from './scheduler.js';
 
@@ -23,6 +24,7 @@ export interface BotDeps {
   chatId: string;
   ll2: LL2Client;
   swpc: SwpcClient;
+  spacex: SpaceXClient;
   store: AlertStore;
   logger: FastifyBaseLogger;
 }
@@ -38,6 +40,8 @@ export function startTelegramBot(deps: BotDeps): BotHandle {
         'Commands:',
         '/next — Next upcoming launch with UTC + Bangkok times',
         '/upcoming — Next 5 launches',
+        '/spacex — Next 5 SpaceX launches w/ booster serial & landing zone',
+        '/starship — Starbase weather verdict, active vehicles & latest flights',
         '/spaceweather — Current NOAA Kp, solar wind & X-ray class',
         '/status — Bot & scheduler health',
       ].join('\n'),
@@ -113,6 +117,47 @@ export function startTelegramBot(deps: BotDeps): BotHandle {
       await ctx.reply(lines.join('\n'));
     } catch {
       await ctx.reply('Space weather feed temporarily unavailable.');
+    }
+  });
+
+  bot.command('spacex', async (ctx) => {
+    try {
+      const { data } = await deps.spacex.dashboard();
+      const lines = data.upcoming.slice(0, 5).map((l, i) => {
+        const t = formatAlertTime(l.net);
+        const st = l.stages?.[0];
+        const booster = st?.serial
+          ? ` | ${st.serial}${st.flightNumber ? ` F${st.flightNumber}` : ''}${st.landingLocation ? ` → ${st.landingLocation}` : ''}`
+          : '';
+        return `${i + 1}. ${l.name} [${l.status.abbrev}]${booster}\n   ${t.utc} | ${t.bangkok}`;
+      });
+      const statsLine = `30d launches: ${data.stats.launchesLast30d}${data.stats.recentLandingSuccessRatePct !== undefined ? ` · Landing rate: ${data.stats.recentLandingSuccessRatePct}%` : ''}`;
+      await ctx.reply(`🚀 SPACEX FLIGHT MANIFEST\n${statsLine}\n\n${lines.join('\n\n')}`);
+    } catch {
+      await ctx.reply('SpaceX feed temporarily unavailable.');
+    }
+  });
+
+  bot.command('starship', async (ctx) => {
+    try {
+      const { data } = await deps.spacex.dashboard();
+      const starbase = data.padsWeather.find((p) => p.id === 'starbase');
+      const active = data.starship.vehicles
+        .slice(0, 6)
+        .map((v) => `${v.serial} (${v.kind} · ${v.status})`)
+        .join(', ');
+      const last = data.starship.previous[0];
+      const lines = [
+        '🔥 STARBASE / STARSHIP OPS',
+        starbase
+          ? `Weather: [${starbase.verdict}] ${starbase.temperatureC.toFixed(0)}°C · Wind ${starbase.windKph.toFixed(0)} km/h (gust ${starbase.windGustKph.toFixed(0)})`
+          : 'Weather: unavailable',
+        active ? `Active hardware: ${active}` : 'Active hardware: updating',
+        last ? `Latest flight: ${last.name} (${last.status.abbrev})` : '',
+      ].filter(Boolean);
+      await ctx.reply(lines.join('\n'));
+    } catch {
+      await ctx.reply('Starship dashboard temporarily unavailable.');
     }
   });
 

@@ -1,0 +1,161 @@
+import { describe, expect, it } from 'vitest';
+import type { Launch } from '@horizon/shared';
+import {
+  buildBoosterFleet,
+  computeSpaceXStats,
+  evaluatePadWeather,
+  SPACEX_PADS,
+} from '../proxy/spacex.js';
+import { normalizeLaunch } from '../proxy/ll2.js';
+
+function makeSpaceXLaunch(overrides: Partial<Launch> = {}): Launch {
+  return {
+    id: 'sx-1',
+    name: 'Falcon 9 Block 5 | Starlink Group 10-1',
+    net: '2026-11-20T12:00:00.000Z',
+    netPrecision: 'Minute',
+    status: { abbrev: 'Success', name: 'Launch Successful' },
+    provider: { name: 'SpaceX' },
+    rocket: { name: 'Falcon 9 Block 5' },
+    pad: { name: 'SLC-40', locationName: 'Cape Canaveral SFS, FL' },
+    webcastLive: false,
+    webcasts: [],
+    stages: [
+      {
+        serial: 'B1063',
+        flightNumber: 36,
+        reused: true,
+        landingLocation: 'OCISLY',
+        landingType: 'ASDS',
+        landingAttempt: true,
+        landingSuccess: true,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+describe('SpaceX aggregator & weather commit engine', () => {
+  it('extracts LL2 launcher_stage booster serial, flight number, and drone ship', () => {
+    const out = normalizeLaunch({
+      id: 'sx-stage',
+      name: 'Falcon 9 Block 5 | USSF-380',
+      net: '2026-12-01T10:00:00Z',
+      launch_service_provider: { name: 'SpaceX' },
+      rocket: {
+        configuration: { full_name: 'Falcon 9 Block 5' },
+        launcher_stage: [
+          {
+            reused: true,
+            launcher_flight_number: 27,
+            launcher: { serial_number: 'B1082', flights: 27 },
+            landing: {
+              attempt: true,
+              success: null,
+              type: { abbrev: 'ASDS' },
+              landing_location: { abbrev: 'OCISLY' },
+            },
+          },
+        ],
+      },
+      pad: { name: 'SLC-4E' },
+    });
+    expect(out.stages).toHaveLength(1);
+    expect(out.stages![0]!.serial).toBe('B1082');
+    expect(out.stages![0]!.flightNumber).toBe(27);
+    expect(out.stages![0]!.landingLocation).toBe('OCISLY');
+    expect(out.stages![0]!.landingType).toBe('ASDS');
+  });
+
+  it('builds sorted booster fleet leaderboard and computes cadence/landing stats', () => {
+    const nowMs = new Date('2026-11-26T12:00:00Z').getTime();
+    const recent = [
+      makeSpaceXLaunch({ id: 'r1', net: '2026-11-25T12:00:00Z' }),
+      makeSpaceXLaunch({
+        id: 'r2',
+        net: '2026-11-21T12:00:00Z',
+        rocket: { name: 'Starship' },
+        stages: [
+          {
+            serial: 'Booster 22',
+            flightNumber: 1,
+            landingLocation: 'OLM-B',
+            landingType: 'Catch',
+            landingAttempt: true,
+            landingSuccess: false,
+          },
+        ],
+      }),
+    ];
+    const upcoming = [
+      makeSpaceXLaunch({
+        id: 'u1',
+        name: 'Falcon 9 Block 5 | Next Starlink',
+        net: '2026-11-29T12:00:00Z',
+        stages: [
+          {
+            serial: 'B1063',
+            flightNumber: 37,
+            reused: true,
+            landingLocation: 'ASOG',
+            landingType: 'ASDS',
+          },
+        ],
+      }),
+    ];
+
+    const boosters = buildBoosterFleet(upcoming, recent);
+    expect(boosters[0]!.serial).toBe('B1063');
+    expect(boosters[0]!.maxFlight).toBe(36);
+    expect(boosters[0]!.upcomingMission).toContain('Next Starlink');
+    expect(boosters[1]!.vehicleType).toBe('Super Heavy');
+
+    const stats = computeSpaceXStats(recent, boosters, nowMs);
+    expect(stats.launchesLast30d).toBe(2);
+    expect(stats.avgDaysBetweenLaunches).toBe(4);
+    expect(stats.recentLandingSuccesses).toBe(1);
+    expect(stats.recentLandingAttempts).toBe(2);
+    expect(stats.recentLandingSuccessRatePct).toBe(50);
+    expect(stats.fleetHighFlightSerial).toBe('B1063');
+    expect(stats.landingZoneCounts.OCISLY).toBe(1);
+  });
+
+  it('evaluates GO / CAUTION / NO-GO launch weather commit criteria accurately', () => {
+    const starbase = SPACEX_PADS[0]!;
+    const go = evaluatePadWeather(starbase, {
+      temperatureC: 24,
+      windKph: 14,
+      windGustKph: 20,
+      windDirectionDeg: 135,
+      cloudCoverPct: 20,
+      precipProbability: 5,
+      weatherCode: 1,
+      updatedAt: '2026-11-26T14:00:00Z',
+    });
+    expect(go.verdict).toBe('GO');
+
+    const caution = evaluatePadWeather(starbase, {
+      temperatureC: 24,
+      windKph: 36,
+      windGustKph: 45,
+      windDirectionDeg: 135,
+      cloudCoverPct: 60,
+      precipProbability: 30,
+      weatherCode: 3,
+      updatedAt: '2026-11-26T14:00:00Z',
+    });
+    expect(caution.verdict).toBe('CAUTION');
+
+    const noGo = evaluatePadWeather(starbase, {
+      temperatureC: 24,
+      windKph: 25,
+      windGustKph: 64,
+      windDirectionDeg: 135,
+      cloudCoverPct: 100,
+      precipProbability: 90,
+      weatherCode: 95,
+      updatedAt: '2026-11-26T14:00:00Z',
+    });
+    expect(noGo.verdict).toBe('NO-GO');
+  });
+});

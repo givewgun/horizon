@@ -1,13 +1,13 @@
 import { create } from 'zustand';
 
-export type AppMode = 'SPACE' | 'EARTH';
+export type AppMode = 'SPACE' | 'EARTH' | 'SPACEX';
 
 const LS_KEY = 'horizon.mode';
 
 function initial(): AppMode {
   try {
     const v = typeof window !== 'undefined' ? window.localStorage.getItem(LS_KEY) : null;
-    if (v === 'SPACE' || v === 'EARTH') return v;
+    if (v === 'SPACE' || v === 'EARTH' || v === 'SPACEX') return v;
   } catch {
     /* ignore */
   }

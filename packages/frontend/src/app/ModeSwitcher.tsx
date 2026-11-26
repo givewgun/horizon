@@ -3,6 +3,7 @@ import { useMode, type AppMode } from '../lib/modeStore.js';
 const MODES: { id: AppMode; label: string; hint: string; keyHint: string }[] = [
   { id: 'SPACE', label: 'SPACE', hint: 'orbits · launches · sky', keyHint: '1' },
   { id: 'EARTH', label: 'EARTH', hint: 'weather · sat · hazards', keyHint: '2' },
+  { id: 'SPACEX', label: 'SPACEX', hint: 'starship · fleet · pads', keyHint: '3' },
 ];
 
 export function ModeSwitcher(): JSX.Element {
@@ -14,6 +15,7 @@ export function ModeSwitcher(): JSX.Element {
     >
       {MODES.map((m) => {
         const active = m.id === mode;
+        const isSpaceX = m.id === 'SPACEX';
         return (
           <button
             key={m.id}
@@ -22,7 +24,9 @@ export function ModeSwitcher(): JSX.Element {
             aria-pressed={active}
             className={`flex-1 rounded-md border px-3 py-2 text-left font-mono text-xs uppercase tracking-widest transition-colors md:flex-none ${
               active
-                ? 'border-mission-accent bg-mission-accent/15 text-mission-accent shadow-[0_0_12px_rgba(56,189,248,0.15)]'
+                ? isSpaceX
+                  ? 'border-orange-400 bg-orange-500/15 text-orange-300 shadow-[0_0_14px_rgba(251,146,60,0.2)]'
+                  : 'border-mission-accent bg-mission-accent/15 text-mission-accent shadow-[0_0_12px_rgba(56,189,248,0.15)]'
                 : 'border-mission-edge text-slate-300 hover:bg-mission-edge/40'
             }`}
           >
