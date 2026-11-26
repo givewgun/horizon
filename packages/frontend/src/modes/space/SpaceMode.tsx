@@ -3,11 +3,13 @@ import { SatelliteGlobe } from './SatelliteGlobe.js';
 import { NightSky } from './NightSky.js';
 import { SpaceWeatherPanel } from './SpaceWeather.js';
 import { LiveStreams } from './LiveStreams.js';
+import { DeepSpaceOps } from './DeepSpaceOps.js';
 
 /**
- * SPACE mode layout. The globe is the hero — full-width row at the top. The
- * remaining panels share a responsive grid below it. The night sky listens to
- * the globe's location pin so clicking the Earth re-centres the planetarium.
+ * SPACE mode command layout:
+ *   Row 1: Full-width 3D Cesium Satellite Globe hero
+ *   Row 2: Launch Tracker · Space Weather · Night Sky Planetarium (3 cols)
+ *   Row 3: Live Downlink Streams (2 cols on xl) · Deep Space Ops (NEOs & Crew)
  */
 export function SpaceMode(): JSX.Element {
   return (
@@ -15,9 +17,12 @@ export function SpaceMode(): JSX.Element {
       <SatelliteGlobe />
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
         <LaunchTracker />
-        <NightSky />
         <SpaceWeatherPanel />
-        <LiveStreams />
+        <NightSky />
+        <div className="xl:col-span-2">
+          <LiveStreams />
+        </div>
+        <DeepSpaceOps />
       </div>
     </div>
   );

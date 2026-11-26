@@ -1,24 +1,13 @@
 /**
- * Multi-source live-stream panel.
- *
- * For each channel we ask the backend (`/api/live/youtube/:channelId`) for
- * the *current* live broadcast's videoId. The backend scrapes the channel's
- * `/live` page and parses the canonical / og:url / inline-JSON, which is far
- * more reliable than YouTube's `live_stream?channel=...` embed selector —
- * that selector returns "video unavailable" any time the live video has
- * embedding disabled, even when the channel is visibly live.
- *
- * Once we have a videoId we embed `youtube.com/embed/<id>?autoplay=1`. If the
- * channel isn't live (videoId === null), we show a "not live right now" card
- * with a manual link to the channel.
- *
- * Lookups are cached server-side for 60s. Frontend refetches every 60s so
- * tabs catch a channel going live without manual reload.
+ * Multi-source live-stream panel with honest status badge propagation.
+ * Shows LIVE only when the selected channel has an actively streaming broadcast,
+ * otherwise cleanly switches the badge to SNAPSHOT (standby/offline).
  */
 
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { apiGet } from '../../lib/api.js';
+import type { ApiOk, FeedStatus } from '@horizon/shared';
+import { apiGetWithStatus } from '../../lib/api.js';
 import { StatusBadge } from '../../components/common/StatusBadge.js';
 import { Skeleton } from '../../components/common/Skeleton.js';
 
@@ -44,7 +33,7 @@ const REGISTRY: LiveSource[] = [
   {
     id: 'space24',
     label: 'Earth from ISS · 24/7',
-    blurb: 'Continuous Earth-from-orbit re-broadcast. Always live.',
+    blurb: 'Continuous Earth-from-orbit downlink re-broadcast.',
     channelId: 'UCakgsBvxbB2Q-czllhKQGUw',
   },
   {
@@ -83,120 +72,31 @@ function channelUrl(cid: string): string {
   return `https://www.youtube.com/channel/${cid}/live`;
 }
 
-function ActiveStream({ source }: { source: LiveSource }): JSX.Element {
-  const { data, isLoading, isError, refetch } = useQuery<LiveLookup>({
-    queryKey: ['ytlive', source.channelId],
-    queryFn: () => apiGet<LiveLookup>(`/live/youtube/${source.channelId}`),
+export function LiveStreams(): JSX.Element {
+  const [activeId, setActiveId] = useState<string>(REGISTRY[0]!.id);
+  const active = (REGISTRY.find((r) => r.id === activeId) ?? REGISTRY[0])!;
+
+  const { data: result, isLoading, isError, refetch } = useQuery<ApiOk<LiveLookup>>({
+    queryKey: ['ytlive', active.channelId],
+    queryFn: async () => {
+      const r = await apiGetWithStatus<LiveLookup>(`/live/youtube/${active.channelId}`);
+      if (!r.ok) throw new Error(r.error);
+      return r;
+    },
     staleTime: 60_000,
     refetchInterval: 60_000,
   });
 
-  if (isLoading) {
-    return (
-      <div className="aspect-video w-full rounded border border-mission-edge bg-mission-bg/40 p-3">
-        <Skeleton rows={4} />
-      </div>
-    );
-  }
-
-  if (isError || !data) {
-    return (
-      <div className="aspect-video w-full rounded border border-mission-edge bg-mission-bg/40 p-4 text-xs text-slate-300">
-        <div className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
-          {source.label} · lookup failed
-        </div>
-        <p className="mt-2">
-          Couldn&apos;t reach the live-detect endpoint. Try again, or open the channel directly.
-        </p>
-        <div className="mt-3 flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void refetch()}
-            className="rounded border border-mission-edge px-2 py-1 text-xs hover:bg-mission-edge"
-          >
-            retry
-          </button>
-          <a
-            href={channelUrl(source.channelId)}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-mission-accent underline"
-          >
-            open on YouTube ↗
-          </a>
-        </div>
-      </div>
-    );
-  }
-
-  if (!data.videoId) {
-    return (
-      <div className="aspect-video w-full rounded border border-mission-edge bg-mission-bg/40 p-4 text-xs text-slate-300">
-        <div className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
-          {source.label} · not live right now
-        </div>
-        <p className="mt-2">
-          This channel doesn&apos;t have a current live broadcast. Try another tab — the
-          Earth-from-ISS tab is always live.
-        </p>
-        <div className="mt-3">
-          <a
-            href={channelUrl(source.channelId)}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-mission-accent underline"
-          >
-            open channel on YouTube ↗
-          </a>
-        </div>
-      </div>
-    );
-  }
-
-  const embed = `https://www.youtube.com/embed/${data.videoId}?autoplay=1`;
-  const watch = `https://www.youtube.com/watch?v=${data.videoId}`;
-  return (
-    <div className="flex flex-col gap-2">
-      <div className="aspect-video w-full overflow-hidden rounded border border-mission-edge">
-        <iframe
-          key={data.videoId}
-          title={`${source.label} live`}
-          src={embed}
-          allow="autoplay; encrypted-media; picture-in-picture"
-          allowFullScreen
-          referrerPolicy="origin"
-          className="h-full w-full"
-        />
-      </div>
-      <div className="flex items-start justify-between gap-2 text-[10px] text-slate-400">
-        <span>{source.blurb}</span>
-        <a
-          href={watch}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="shrink-0 text-mission-accent underline"
-        >
-          watch on YouTube ↗
-        </a>
-      </div>
-      <div className="font-mono text-[10px] text-slate-500">
-        videoId · {data.videoId}
-      </div>
-    </div>
-  );
-}
-
-export function LiveStreams(): JSX.Element {
-  const [activeId, setActiveId] = useState<string>(REGISTRY[0]!.id);
-  const active = (REGISTRY.find((r) => r.id === activeId) ?? REGISTRY[0])!;
+  const data = result?.data;
+  const badgeStatus: FeedStatus = data?.isLive ? 'LIVE' : 'SNAPSHOT';
 
   return (
     <section className="rounded-lg border border-mission-edge bg-mission-panel/60 p-4">
       <header className="mb-3 flex items-center justify-between">
         <h2 className="font-mono text-xs uppercase tracking-widest text-slate-200">
-          Live · multi-source
+          Live downlink · multi-source
         </h2>
-        <StatusBadge status="LIVE" />
+        <StatusBadge status={badgeStatus} ageMs={result?.ageMs} />
       </header>
 
       <div className="mb-2 flex flex-wrap gap-1">
@@ -206,7 +106,7 @@ export function LiveStreams(): JSX.Element {
             type="button"
             onClick={() => setActiveId(r.id)}
             aria-pressed={r.id === activeId}
-            className={`rounded-full border px-2 py-0.5 text-[10px] font-mono uppercase tracking-wider ${
+            className={`rounded-full border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider ${
               r.id === activeId
                 ? 'border-mission-accent bg-mission-accent/15 text-mission-accent'
                 : 'border-mission-edge text-slate-400 hover:bg-mission-edge/40'
@@ -217,7 +117,81 @@ export function LiveStreams(): JSX.Element {
         ))}
       </div>
 
-      <ActiveStream source={active} />
+      {isLoading ? (
+        <div className="aspect-video w-full rounded border border-mission-edge bg-mission-bg/40 p-3">
+          <Skeleton rows={4} />
+        </div>
+      ) : isError || !data ? (
+        <div className="aspect-video w-full rounded border border-mission-edge bg-mission-bg/40 p-4 text-xs text-slate-300">
+          <div className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+            {active.label} · lookup failed
+          </div>
+          <p className="mt-2">
+            Couldn&apos;t reach the live-detect endpoint. Try again, or open the channel directly.
+          </p>
+          <div className="mt-3 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void refetch()}
+              className="rounded border border-mission-edge px-2 py-1 text-xs hover:bg-mission-edge"
+            >
+              retry
+            </button>
+            <a
+              href={channelUrl(active.channelId)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-mission-accent underline"
+            >
+              open on YouTube ↗
+            </a>
+          </div>
+        </div>
+      ) : !data.videoId ? (
+        <div className="aspect-video w-full rounded border border-mission-edge bg-mission-bg/40 p-4 text-xs text-slate-300">
+          <div className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+            {active.label} · standby (not live right now)
+          </div>
+          <p className="mt-2">
+            This channel has no active live broadcast right now. Switch tabs to check NASA, NSF, or Earth-from-ISS.
+          </p>
+          <div className="mt-3">
+            <a
+              href={channelUrl(active.channelId)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-mission-accent underline"
+            >
+              open channel on YouTube ↗
+            </a>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2">
+          <div className="aspect-video w-full overflow-hidden rounded border border-mission-edge">
+            <iframe
+              key={data.videoId}
+              title={`${active.label} live`}
+              src={`https://www.youtube.com/embed/${data.videoId}?autoplay=1&mute=1`}
+              allow="autoplay; encrypted-media; picture-in-picture"
+              allowFullScreen
+              referrerPolicy="origin"
+              className="h-full w-full"
+            />
+          </div>
+          <div className="flex items-start justify-between gap-2 text-[10px] text-slate-400">
+            <span>{active.blurb}</span>
+            <a
+              href={`https://www.youtube.com/watch?v=${data.videoId}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="shrink-0 text-mission-accent underline"
+            >
+              watch on YouTube ↗
+            </a>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

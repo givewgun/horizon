@@ -1,15 +1,36 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useLocation } from '../../context/LocationContext.js';
+import { useGlobeStore } from '../../lib/globeStore.js';
 import { StatusBadge } from '../../components/common/StatusBadge.js';
 
-/**
- * Embeds Windy's public map with the `webcams` overlay enabled, centred on the
- * user's current location. Windy returns real, kept-alive webcam pins. The
- * embed works without an API key — clicking a pin opens the webcam page on
- * windy.com in a new tab from inside the iframe.
- */
+interface QuickCity {
+  id: string;
+  label: string;
+  lat: number;
+  lon: number;
+}
+
+const FEATURED_CITIES: readonly QuickCity[] = [
+  { id: 'bkk', label: 'Bangkok', lat: 13.7563, lon: 100.5018 },
+  { id: 'tyo', label: 'Tokyo', lat: 35.6762, lon: 139.6503 },
+  { id: 'nyc', label: 'New York', lat: 40.7128, lon: -74.006 },
+  { id: 'lon', label: 'London', lat: 51.5074, lon: -0.1278 },
+  { id: 'rek', label: 'Reykjavik', lat: 64.1466, lon: -21.9426 },
+  { id: 'cape', label: 'Cape Canaveral', lat: 28.5618, lon: -80.5772 },
+];
+
 export function CityWebcams(): JSX.Element {
   const { location } = useLocation();
+  const pin = useGlobeStore((s) => s.pin);
+  const [cityOverride, setCityOverride] = useState<QuickCity | null>(null);
+
+  const activeLat = cityOverride?.lat ?? pin?.lat ?? location.lat;
+  const activeLon = cityOverride?.lon ?? pin?.lon ?? location.lon;
+  const activeLabel =
+    cityOverride?.label ??
+    pin?.label ??
+    location.label ??
+    `${activeLat.toFixed(2)}°, ${activeLon.toFixed(2)}°`;
 
   const src = useMemo(() => {
     const params = new URLSearchParams({
@@ -22,49 +43,71 @@ export function CityWebcams(): JSX.Element {
       overlay: 'webcams',
       product: 'ecmwf',
       level: 'surface',
-      lat: location.lat.toFixed(4),
-      lon: location.lon.toFixed(4),
+      lat: activeLat.toFixed(4),
+      lon: activeLon.toFixed(4),
     });
     return `https://embed.windy.com/embed.html?${params.toString()}`;
-  }, [location.lat, location.lon]);
+  }, [activeLat, activeLon]);
 
   return (
-    <section className="rounded-lg border border-mission-edge bg-mission-panel/60 p-4">
-      <header className="mb-3 flex items-center justify-between">
-        <h2 className="font-mono text-xs uppercase tracking-widest text-slate-200">
-          City webcams
+    <section className="flex flex-col rounded-lg border border-mission-edge bg-mission-panel/60 p-4">
+      <header className="mb-2 flex items-center justify-between gap-2">
+        <h2 className="truncate font-mono text-xs uppercase tracking-widest text-slate-200">
+          Live webcams · {activeLabel}
         </h2>
         <StatusBadge status="LIVE" />
       </header>
 
-      <div className="mb-2 text-xs text-slate-400">
-        Live webcam pins near{' '}
-        <span className="text-slate-200">
-          {location.label ?? `${location.lat.toFixed(2)}°, ${location.lon.toFixed(2)}°`}
-        </span>
-        . Click a pin → opens the cam.
+      <div className="mb-2 flex flex-wrap gap-1">
+        <button
+          type="button"
+          onClick={() => setCityOverride(null)}
+          aria-pressed={cityOverride === null}
+          className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${
+            cityOverride === null
+              ? 'border-mission-accent bg-mission-accent/15 text-mission-accent'
+              : 'border-mission-edge text-slate-400 hover:bg-mission-edge/40'
+          }`}
+        >
+          Near me
+        </button>
+        {FEATURED_CITIES.map((c) => (
+          <button
+            key={c.id}
+            type="button"
+            onClick={() => setCityOverride(c)}
+            aria-pressed={cityOverride?.id === c.id}
+            className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${
+              cityOverride?.id === c.id
+                ? 'border-mission-accent bg-mission-accent/15 text-mission-accent'
+                : 'border-mission-edge text-slate-400 hover:bg-mission-edge/40'
+            }`}
+          >
+            {c.label}
+          </button>
+        ))}
       </div>
 
-      <div className="overflow-hidden rounded border border-slate-700">
+      <div className="overflow-hidden rounded border border-mission-edge">
         <iframe
           key={src}
           src={src}
           title="Windy webcams"
-          className="block h-96 w-full border-0"
+          className="block h-[400px] w-full border-0"
           loading="lazy"
           referrerPolicy="no-referrer"
         />
       </div>
 
-      <div className="mt-2 text-[10px] text-slate-500">
-        Powered by{' '}
+      <div className="mt-2 flex items-center justify-between font-mono text-[10px] text-slate-500">
+        <span>Click any pin on the map to open live cam</span>
         <a
-          href="https://www.windy.com/-Webcams/webcams"
+          href={`https://www.windy.com/-Webcams/webcams?${activeLat.toFixed(3)},${activeLon.toFixed(3)},7`}
           target="_blank"
           rel="noopener noreferrer"
-          className="underline hover:text-slate-300"
+          className="text-mission-accent underline"
         >
-          Windy.com
+          Windy Webcams ↗
         </a>
       </div>
     </section>

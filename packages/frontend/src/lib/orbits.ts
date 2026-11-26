@@ -1,13 +1,7 @@
 /**
- * Thin satellite.js wrapper: SGP4 propagation + observer look-angles + pass
- * predictions. Everything runs client-side from a TLE; the backend only
- * caches the TLE text, never positions.
- *
- * Coordinate conventions:
- *   - Latitudes in DEGREES, -90..90 (north positive)
- *   - Longitudes in DEGREES, -180..180 (east positive)
- *   - Altitudes in KILOMETRES
- *   - Times are JavaScript Date objects in UTC
+ * Thin satellite.js wrapper: SGP4 propagation, velocity, visibility footprint,
+ * observer look-angles, orbital-period-aware ground tracks, and bisected
+ * visible-pass predictions (1-second AOS/LOS/TCA accuracy).
  */
 
 import {
@@ -22,6 +16,8 @@ import {
   type SatRec,
 } from 'satellite.js';
 import type { GeoPoint, SatellitePass, SatellitePosition, TLE } from '@horizon/shared';
+
+const EARTH_RADIUS_KM = 6371;
 
 export interface ObserverGd {
   latitudeDeg: number;
@@ -40,8 +36,34 @@ export function propagateAt(satrec: SatRec, at: Date): SatellitePosition | null 
   const geo = eciToGeodetic(result.position, gmst);
   const lat = degreesLat(geo.latitude);
   const lon = degreesLong(geo.longitude);
-  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(geo.height)) return null;
   return { lat, lon, altKm: geo.height, at: at.toISOString() };
+}
+
+/** Orbital speed magnitude in km/s from ECI velocity vector. */
+export function satVelocityKms(satrec: SatRec, at: Date): number | null {
+  const result = propagate(satrec, at);
+  if (!result || typeof result.velocity === 'boolean' || !result.velocity) return null;
+  const { x, y, z } = result.velocity;
+  const v = Math.hypot(x, y, z);
+  return Number.isFinite(v) ? v : null;
+}
+
+/** Orbital period in minutes derived from SGP4 mean motion (`no` in rad/min). */
+export function orbitalPeriodMin(satrec: SatRec): number {
+  const no = satrec.no;
+  if (!Number.isFinite(no) || no <= 0) return 93;
+  return (2 * Math.PI) / no;
+}
+
+/**
+ * Great-circle surface radius (km) of a satellite's geometric horizon footprint
+ * at altitude `altKm`: R_e * arccos(R_e / (R_e + h)).
+ */
+export function footprintRadiusKm(altKm: number): number {
+  if (!Number.isFinite(altKm) || altKm <= 0) return 0;
+  const ratio = EARTH_RADIUS_KM / (EARTH_RADIUS_KM + altKm);
+  return EARTH_RADIUS_KM * Math.acos(Math.max(-1, Math.min(1, ratio)));
 }
 
 export interface LookAngle {
@@ -66,16 +88,22 @@ export function lookAnglesFrom(
   };
   const look = ecfToLookAngles(obs, ecf);
   return {
-    azimuthDeg: (look.azimuth * 180) / Math.PI,
+    azimuthDeg: (((look.azimuth * 180) / Math.PI) + 360) % 360,
     elevationDeg: (look.elevation * 180) / Math.PI,
     rangeKm: look.rangeSat,
   };
 }
 
+export function compassDir(azDeg: number): string {
+  const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
+  const idx = Math.round((((azDeg % 360) + 360) % 360) / 45) % 8;
+  return dirs[idx]!;
+}
+
 export interface GroundTrackOpts {
-  /** How many minutes ahead/behind to sample. Default ±45 (~half an ISS orbit). */
+  /** How many minutes ahead/behind to sample. Defaults to half the satellite's orbital period (clamped 45..360 min). */
   spanMinutes?: number;
-  /** Seconds between samples. Default 30. */
+  /** Seconds between samples. Auto-scaled if omitted. */
   stepSeconds?: number;
 }
 
@@ -84,8 +112,12 @@ export function groundTrack(
   centerAt: Date,
   opts: GroundTrackOpts = {},
 ): SatellitePosition[] {
-  const span = (opts.spanMinutes ?? 45) * 60_000;
-  const step = (opts.stepSeconds ?? 30) * 1000;
+  const period = orbitalPeriodMin(satrec);
+  const defaultSpan = Math.min(360, Math.max(45, Math.round(period / 2)));
+  const spanMin = opts.spanMinutes ?? defaultSpan;
+  const stepSec = opts.stepSeconds ?? Math.max(30, Math.round((spanMin * 2 * 60) / 120));
+  const span = spanMin * 60_000;
+  const step = stepSec * 1000;
   const out: SatellitePosition[] = [];
   for (let dt = -span; dt <= span; dt += step) {
     const p = propagateAt(satrec, new Date(centerAt.getTime() + dt));
@@ -97,17 +129,34 @@ export function groundTrack(
 export interface PassOpts {
   /** Search horizon (ms). Default 48h. */
   horizonMs?: number;
-  /** Sample step (ms). Default 30s. */
+  /** Coarse scan step (ms). Default 30s. */
   stepMs?: number;
   /** Minimum peak elevation (deg) to count as visible. Default 10. */
   minPeakElevationDeg?: number;
 }
 
+/** Bisect horizon crossing (elevation = 0°) between tLow and tHigh to 1s precision. */
+function bisectCrossing(
+  satrec: SatRec,
+  observer: ObserverGd,
+  tBelow: number,
+  tAbove: number,
+): number {
+  let lo = tBelow;
+  let hi = tAbove;
+  for (let i = 0; i < 6; i += 1) {
+    const mid = Math.round((lo + hi) / 2);
+    const look = lookAnglesFrom(satrec, observer, new Date(mid));
+    if (!look) break;
+    if (look.elevationDeg > 0) hi = mid;
+    else lo = mid;
+  }
+  return hi;
+}
+
 /**
- * Naive visible-pass scan: step the propagator at `stepMs`, mark contiguous
- * windows where elevation > 0, keep those with peak elevation >=
- * `minPeakElevationDeg`. Cheap enough for a handful of satellites; for many
- * birds we'd push this into a worker.
+ * Visible-pass predictor with binary-search bisection for accurate AOS (rise),
+ * LOS (set), and TCA (max elevation) timestamps.
  */
 export function nextPasses(
   satrec: SatRec,
@@ -119,41 +168,75 @@ export function nextPasses(
   const step = opts.stepMs ?? 30_000;
   const minPeak = opts.minPeakElevationDeg ?? 10;
   const passes: SatellitePass[] = [];
-  let inPass = false;
-  let start: Date | null = null;
-  let startAz = 0;
-  let peakEl = 0;
-  let last: { date: Date; look: LookAngle } | null = null;
+  const baseMs = now.getTime();
 
-  for (let t = 0; t <= horizon; t += step) {
-    const at = new Date(now.getTime() + t);
-    const look = lookAnglesFrom(satrec, observer, at);
+  let inPass = false;
+  let startMs = 0;
+  let peakEl = -90;
+  let peakMs = 0;
+  let prevMs = baseMs;
+  let prevAbove = false;
+
+  const finalize = (endMs: number): void => {
+    // Refine peak elevation around coarse peakMs with 2-second scan.
+    let bestEl = peakEl;
+    let bestMs = peakMs;
+    const scanStart = Math.max(startMs, peakMs - step);
+    const scanEnd = Math.min(endMs, peakMs + step);
+    for (let t = scanStart; t <= scanEnd; t += 2000) {
+      const l = lookAnglesFrom(satrec, observer, new Date(t));
+      if (l && l.elevationDeg > bestEl) {
+        bestEl = l.elevationDeg;
+        bestMs = t;
+      }
+    }
+    if (bestEl >= minPeak) {
+      const startLook = lookAnglesFrom(satrec, observer, new Date(startMs));
+      const endLook = lookAnglesFrom(satrec, observer, new Date(endMs));
+      passes.push({
+        start: new Date(startMs).toISOString(),
+        end: new Date(endMs).toISOString(),
+        peakTime: new Date(bestMs).toISOString(),
+        durationSec: Math.max(1, Math.round((endMs - startMs) / 1000)),
+        maxElevationDeg: bestEl,
+        startAzimuthDeg: startLook?.azimuthDeg ?? 0,
+        endAzimuthDeg: endLook?.azimuthDeg ?? 0,
+      });
+    }
+  };
+
+  for (let dt = 0; dt <= horizon; dt += step) {
+    const tMs = baseMs + dt;
+    const look = lookAnglesFrom(satrec, observer, new Date(tMs));
     if (!look) continue;
-    if (look.elevationDeg > 0) {
+    const above = look.elevationDeg > 0;
+
+    if (above) {
       if (!inPass) {
         inPass = true;
-        start = at;
-        startAz = look.azimuthDeg;
+        startMs = dt > 0 && !prevAbove ? bisectCrossing(satrec, observer, prevMs, tMs) : tMs;
         peakEl = look.elevationDeg;
-      } else {
-        peakEl = Math.max(peakEl, look.elevationDeg);
+        peakMs = tMs;
+      } else if (look.elevationDeg > peakEl) {
+        peakEl = look.elevationDeg;
+        peakMs = tMs;
       }
-    } else if (inPass && start) {
-      if (peakEl >= minPeak && last) {
-        passes.push({
-          start: start.toISOString(),
-          end: last.date.toISOString(),
-          maxElevationDeg: peakEl,
-          startAzimuthDeg: startAz,
-          endAzimuthDeg: last.look.azimuthDeg,
-        });
-      }
+    } else if (inPass) {
+      const endMs = bisectCrossing(satrec, observer, tMs, prevMs);
+      finalize(endMs);
       inPass = false;
-      start = null;
-      peakEl = 0;
+      peakEl = -90;
     }
-    last = { date: at, look };
+
+    prevMs = tMs;
+    prevAbove = above;
   }
+
+  // Close a pass still in progress at the horizon boundary.
+  if (inPass) {
+    finalize(baseMs + horizon);
+  }
+
   return passes;
 }
 
