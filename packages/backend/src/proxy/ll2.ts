@@ -10,11 +10,14 @@ import type { Launch, LaunchNetPrecision, LaunchStage, Webcast } from '@horizon/
 import { TtlCache } from './cache.js';
 import { fetchUpstream, UpstreamError } from './http.js';
 
-const UPCOMING_TTL_MS = 60_000;
-const DETAIL_TTL_MS = 30_000;
-const PREVIOUS_TTL_MS = 5 * 60_000;
-const STARSHIP_TTL_MS = 3 * 60_000;
+// Respect LL2's 15 req/hr free production tier across all endpoints combined.
+const UPCOMING_TTL_MS = 10 * 60_000;
+const SPACEX_UPCOMING_TTL_MS = 12 * 60_000;
+const DETAIL_TTL_MS = 5 * 60_000;
+const PREVIOUS_TTL_MS = 30 * 60_000;
+const STARSHIP_TTL_MS = 30 * 60_000;
 
+const LL2_DEV_FALLBACK_BASE = 'https://lldev.thespacedevs.com/2.3.0';
 const SPACEX_LSP_ID = 121;
 
 const PRECISION_MAP: Record<string, LaunchNetPrecision> = {
@@ -287,18 +290,36 @@ export function normalizeLaunch(src: LL2Launch): Launch {
 
 export class LL2Client {
   private upcomingCache = new TtlCache<Launch[]>(UPCOMING_TTL_MS, 20);
+  private spacexUpcomingCache = new TtlCache<Launch[]>(SPACEX_UPCOMING_TTL_MS, 10);
   private previousCache = new TtlCache<Launch[]>(PREVIOUS_TTL_MS, 20);
   private detailCache = new TtlCache<Launch>(DETAIL_TTL_MS, 100);
   private starshipCache = new TtlCache<LL2StarshipDashboardRaw>(STARSHIP_TTL_MS, 4);
 
   constructor(private readonly base: string) {}
 
+  /**
+   * Fetch from configured LL2_BASE, automatically failing over to the
+   * rate-limit-free `lldev.thespacedevs.com` mirror if prod returns 429 or 5xx.
+   */
+  private async fetchLL2<T>(path: string, timeoutMs = 10_000): Promise<T> {
+    try {
+      return (await fetchUpstream(`${this.base}${path}`, { timeoutMs })) as T;
+    } catch (err) {
+      const status = err instanceof UpstreamError ? err.status : undefined;
+      const canFallback =
+        !this.base.includes('lldev.thespacedevs.com') &&
+        (status === 429 || (status !== undefined && status >= 500) || status === undefined);
+      if (!canFallback) throw err;
+      return (await fetchUpstream(`${LL2_DEV_FALLBACK_BASE}${path}`, { timeoutMs })) as T;
+    }
+  }
+
   async upcoming(limit = 20): Promise<{ data: Launch[]; ageMs: number }> {
     const key = `upcoming:${limit}`;
     return this.upcomingCache.get(key, async () => {
-      const json = (await fetchUpstream(
-        `${this.base}/launches/upcoming/?limit=${limit}&mode=detailed`,
-      )) as LL2UpcomingEnvelope;
+      const json = await this.fetchLL2<LL2UpcomingEnvelope>(
+        `/launches/upcoming/?limit=${limit}&mode=detailed`,
+      );
       const results = Array.isArray(json.results) ? json.results : [];
       return results.map(normalizeLaunch);
     });
@@ -306,11 +327,10 @@ export class LL2Client {
 
   async spacexUpcoming(limit = 25): Promise<{ data: Launch[]; ageMs: number }> {
     const key = `spacex:upcoming:${limit}`;
-    return this.upcomingCache.get(key, async () => {
-      const json = (await fetchUpstream(
-        `${this.base}/launches/upcoming/?lsp__id=${SPACEX_LSP_ID}&limit=${limit}&mode=detailed`,
-        { timeoutMs: 10_000 },
-      )) as LL2UpcomingEnvelope;
+    return this.spacexUpcomingCache.get(key, async () => {
+      const json = await this.fetchLL2<LL2UpcomingEnvelope>(
+        `/launches/upcoming/?lsp__id=${SPACEX_LSP_ID}&limit=${limit}&mode=detailed`,
+      );
       const results = Array.isArray(json.results) ? json.results : [];
       return results.map(normalizeLaunch);
     });
@@ -319,10 +339,9 @@ export class LL2Client {
   async spacexPrevious(limit = 30): Promise<{ data: Launch[]; ageMs: number }> {
     const key = `spacex:previous:${limit}`;
     return this.previousCache.get(key, async () => {
-      const json = (await fetchUpstream(
-        `${this.base}/launches/previous/?lsp__id=${SPACEX_LSP_ID}&limit=${limit}&mode=detailed`,
-        { timeoutMs: 10_000 },
-      )) as LL2UpcomingEnvelope;
+      const json = await this.fetchLL2<LL2UpcomingEnvelope>(
+        `/launches/previous/?lsp__id=${SPACEX_LSP_ID}&limit=${limit}&mode=detailed`,
+      );
       const results = Array.isArray(json.results) ? json.results : [];
       return results.map(normalizeLaunch);
     });
@@ -330,9 +349,7 @@ export class LL2Client {
 
   async starshipDashboard(): Promise<{ data: LL2StarshipDashboardRaw; ageMs: number }> {
     return this.starshipCache.get('starship:dashboard', async () => {
-      return (await fetchUpstream(`${this.base}/dashboard/starship/`, {
-        timeoutMs: 10_000,
-      })) as LL2StarshipDashboardRaw;
+      return this.fetchLL2<LL2StarshipDashboardRaw>('/dashboard/starship/');
     });
   }
 
@@ -342,9 +359,7 @@ export class LL2Client {
     }
     const key = `detail:${id}`;
     return this.detailCache.get(key, async () => {
-      const json = (await fetchUpstream(
-        `${this.base}/launches/${id}/?mode=detailed`,
-      )) as LL2Launch;
+      const json = await this.fetchLL2<LL2Launch>(`/launches/${id}/?mode=detailed`);
       return normalizeLaunch(json);
     });
   }
@@ -354,7 +369,7 @@ export class LL2Client {
   }
 
   lastGoodSpacexUpcoming(limit = 25): { data: Launch[]; ageMs: number } | undefined {
-    return this.upcomingCache.lastGood(`spacex:upcoming:${limit}`);
+    return this.spacexUpcomingCache.lastGood(`spacex:upcoming:${limit}`);
   }
 
   lastGoodSpacexPrevious(limit = 30): { data: Launch[]; ageMs: number } | undefined {

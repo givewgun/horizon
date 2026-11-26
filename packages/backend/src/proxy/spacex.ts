@@ -24,8 +24,9 @@ import type {
 import { TtlCache } from './cache.js';
 import { fetchUpstream } from './http.js';
 import { normalizeLaunch, type LL2Client, type LL2StarshipDashboardRaw } from './ll2.js';
+import type { YouTubeLiveClient } from './youtube.js';
 
-const DASHBOARD_TTL_MS = 2 * 60_000;
+const DASHBOARD_TTL_MS = 10 * 60_000;
 
 interface SpaceXPadSpec {
   id: SpaceXPadWeather['id'];
@@ -403,7 +404,10 @@ async function fetchPadWeather(spec: SpaceXPadSpec): Promise<SpaceXPadWeather | 
 export class SpaceXClient {
   private cache = new TtlCache<SpaceXDashboard>(DASHBOARD_TTL_MS, 4);
 
-  constructor(private readonly ll2: LL2Client) {}
+  constructor(
+    private readonly ll2: LL2Client,
+    private readonly youtube?: YouTubeLiveClient,
+  ) {}
 
   async dashboard(): Promise<{ data: SpaceXDashboard; ageMs: number }> {
     return this.cache.get('spacex:dashboard', async () => {
@@ -414,9 +418,30 @@ export class SpaceXClient {
         ...SPACEX_PADS.map((p) => fetchPadWeather(p)),
       ]);
 
-      const upcoming = upRes.status === 'fulfilled' ? upRes.value.data : [];
-      const recent = prevRes.status === 'fulfilled' ? prevRes.value.data : [];
-      const starshipRaw = starshipRes.status === 'fulfilled' ? starshipRes.value.data : null;
+      // Never wipe out manifest data on transient LL2 429s: fall back to per-feed lastGood,
+      // and if upcoming is still empty, filter SpaceX missions from the global upcoming feed.
+      let upcoming =
+        upRes.status === 'fulfilled'
+          ? upRes.value.data
+          : (this.ll2.lastGoodSpacexUpcoming(25)?.data ?? []);
+
+      if (upcoming.length === 0) {
+        const globalCached = this.ll2.lastGoodUpcoming(20)?.data;
+        if (globalCached) {
+          upcoming = globalCached.filter((l) => /spacex/i.test(l.provider.name));
+        }
+      }
+
+      const recent =
+        prevRes.status === 'fulfilled'
+          ? prevRes.value.data
+          : (this.ll2.lastGoodSpacexPrevious(30)?.data ?? []);
+
+      const starshipRaw =
+        starshipRes.status === 'fulfilled'
+          ? starshipRes.value.data
+          : (this.ll2.lastGoodStarshipDashboard()?.data ?? null);
+
       const padsWeather: SpaceXPadWeather[] = [];
       for (const r of padRes) {
         if (r.status === 'fulfilled' && r.value !== null) {
@@ -424,13 +449,34 @@ export class SpaceXClient {
         }
       }
 
-      if (upcoming.length === 0 && recent.length === 0 && padsWeather.length === 0) {
-        throw new Error('spacex: all upstream feeds failed');
+      // Guard against cache poisoning: never cache an empty manifest when launches failed.
+      if (upcoming.length === 0 && recent.length === 0) {
+        throw new Error('spacex: launch manifest feeds unavailable');
       }
 
       const boosters = buildBoosterFleet(upcoming, recent);
       const stats = computeSpaceXStats(recent, boosters);
       const starship = normalizeStarship(starshipRaw);
+
+      // If LL2 Starship dashboard has no live streams, populate Starbase 24/7 cams via YouTubeLiveClient.
+      if (starship.streams.length === 0 && this.youtube) {
+        const [nsfRes, labRes] = await Promise.allSettled([
+          this.youtube.live('UCSUu1lih2RifWkKtDOJdsBA'),
+          this.youtube.live('@LabPadre'),
+        ]);
+        const fallbackStreams: SpaceXStream[] = [];
+        for (const res of [nsfRes, labRes]) {
+          if (res.status !== 'fulfilled') continue;
+          for (const st of res.value.data.streams ?? []) {
+            fallbackStreams.push({
+              title: st.title,
+              url: `https://www.youtube.com/watch?v=${st.videoId}`,
+              videoId: st.videoId,
+            });
+          }
+        }
+        starship.streams = fallbackStreams.slice(0, 6);
+      }
 
       return {
         upcoming,

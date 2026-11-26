@@ -44,7 +44,7 @@ async function main(): Promise<void> {
   const tle = new CelestrakClient();
   const youtube = new YouTubeLiveClient();
   const deepspace = new DeepSpaceClient();
-  const spacex = new SpaceXClient(ll2);
+  const spacex = new SpaceXClient(ll2, youtube);
   const openmeteo = new OpenMeteoClient();
   const nominatim = new NominatimClient(cfg.NOMINATIM_USER_AGENT);
   const imagery = new ImageryClient();

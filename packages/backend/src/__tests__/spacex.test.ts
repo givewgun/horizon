@@ -1,12 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Launch } from '@horizon/shared';
 import {
   buildBoosterFleet,
   computeSpaceXStats,
   evaluatePadWeather,
   SPACEX_PADS,
+  SpaceXClient,
 } from '../proxy/spacex.js';
-import { normalizeLaunch } from '../proxy/ll2.js';
+import { normalizeLaunch, type LL2Client } from '../proxy/ll2.js';
 
 function makeSpaceXLaunch(overrides: Partial<Launch> = {}): Launch {
   return {
@@ -157,5 +158,29 @@ describe('SpaceX aggregator & weather commit engine', () => {
       updatedAt: '2026-11-26T14:00:00Z',
     });
     expect(noGo.verdict).toBe('NO-GO');
+  });
+
+  it('falls back to global upcoming SpaceX launches and never caches an empty manifest', async () => {
+    const sxLaunch = makeSpaceXLaunch({ id: 'from-global', name: 'Falcon 9 | From Global' });
+    const fakeLl2 = {
+      spacexUpcoming: vi.fn().mockRejectedValue(new Error('429 rate limited')),
+      spacexPrevious: vi.fn().mockRejectedValue(new Error('429 rate limited')),
+      starshipDashboard: vi.fn().mockRejectedValue(new Error('429 rate limited')),
+      lastGoodSpacexUpcoming: vi.fn().mockReturnValue(undefined),
+      lastGoodSpacexPrevious: vi.fn().mockReturnValue(undefined),
+      lastGoodStarshipDashboard: vi.fn().mockReturnValue(undefined),
+      lastGoodUpcoming: vi.fn().mockReturnValue({ data: [sxLaunch], ageMs: 1000 }),
+    } as unknown as LL2Client;
+
+    const client = new SpaceXClient(fakeLl2);
+    const { data } = await client.dashboard();
+    expect(data.upcoming).toHaveLength(1);
+    expect(data.upcoming[0]!.id).toBe('from-global');
+
+    // When even global fallback has nothing, must throw (not cache empty manifest).
+    (fakeLl2.lastGoodUpcoming as ReturnType<typeof vi.fn>).mockReturnValue(undefined);
+    const client2 = new SpaceXClient(fakeLl2);
+    await expect(client2.dashboard()).rejects.toThrow(/manifest/i);
+    expect(client2.lastGood()).toBeUndefined();
   });
 });
