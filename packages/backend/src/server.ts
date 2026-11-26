@@ -16,6 +16,10 @@ import { NominatimClient } from './proxy/nominatim.js';
 import { OpenWeatherMapClient } from './proxy/openweathermap.js';
 import { ImageryClient } from './proxy/imagery.js';
 import { WindyClient } from './proxy/windy.js';
+import { HazardsClient } from './proxy/hazards.js';
+import { DeepSpaceClient } from './proxy/deepspace.js';
+import { openAlertStore, type AlertStore } from './store/db.js';
+import { startTelegramBot, type BotHandle } from './bot/index.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -31,28 +35,33 @@ async function main(): Promise<void> {
   // ---- Prometheus metrics: RED hooks + Node runtime + GET /metrics (internal only). ----
   await registerMetrics(app);
 
-  // ---- API routes. SPACE mode hits real upstreams; EARTH mode partially real (forecast + geocode + OWM tiles).
+  // ---- API routes (SPACE + EARTH + Deep Space + Planetary Hazards). ----
   const ll2 = new LL2Client(cfg.LL2_BASE);
   const swpc = new SwpcClient();
   const tle = new CelestrakClient();
   const youtube = new YouTubeLiveClient();
+  const deepspace = new DeepSpaceClient();
   const openmeteo = new OpenMeteoClient();
   const nominatim = new NominatimClient(cfg.NOMINATIM_USER_AGENT);
   const imagery = new ImageryClient();
+  const hazards = new HazardsClient();
+
   const earthDeps: Parameters<typeof registerStubRoutes>[1] = {
     openmeteo,
     nominatim,
     imagery,
+    hazards,
+    features: cfg.features,
     ...(cfg.features.openWeather && { openweathermap: new OpenWeatherMapClient(cfg.OPENWEATHER_KEY) }),
     ...(cfg.features.windy && { windy: new WindyClient(cfg.WINDY_KEY) }),
   };
+
   await app.register(async (scope) => {
-    registerSpaceRoutes(scope, { ll2, swpc, tle, youtube });
+    registerSpaceRoutes(scope, { ll2, swpc, tle, youtube, deepspace });
     registerStubRoutes(scope, earthDeps);
   });
 
   // ---- Frontend static (built SPA copied into image at /app/public). ----
-  // Resolve both inside the container (../public relative to dist/) and dev (../../frontend/dist).
   const candidates = [
     resolve(__dirname, '../public'),
     resolve(__dirname, '../../frontend/dist'),
@@ -75,12 +84,36 @@ async function main(): Promise<void> {
     app.log.warn({ candidates }, 'frontend build not found; serving API only');
   }
 
-  // ---- Telegram bot (Phase 3) — feature-flagged on creds. ----
+  // ---- Telegram launch alert bot (feature-flagged on credentials). ----
+  let botHandle: BotHandle | null = null;
+  let alertStore: AlertStore | null = null;
   if (cfg.features.telegramBot) {
-    app.log.info('telegram bot creds present; bot wiring deferred to Phase 3');
+    alertStore = await openAlertStore(cfg.DB_PATH);
+    botHandle = startTelegramBot({
+      token: cfg.TELEGRAM_BOT_TOKEN,
+      chatId: cfg.TELEGRAM_CHAT_ID,
+      ll2,
+      swpc,
+      store: alertStore,
+      logger: app.log,
+    });
+    app.log.info({ dbPath: cfg.DB_PATH }, 'telegram launch alert bot enabled');
   } else {
     app.log.info('telegram bot disabled (TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID missing)');
   }
+
+  const shutdown = async (signal: string): Promise<void> => {
+    app.log.info({ signal }, 'shutting down horizon');
+    try {
+      if (botHandle) await botHandle.stop();
+      if (alertStore) alertStore.close();
+      await app.close();
+    } finally {
+      process.exit(0);
+    }
+  };
+  process.once('SIGTERM', () => void shutdown('SIGTERM'));
+  process.once('SIGINT', () => void shutdown('SIGINT'));
 
   try {
     await app.listen({ host: '0.0.0.0', port: cfg.PORT });

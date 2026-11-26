@@ -1,24 +1,30 @@
 /**
- * Phase 1 SPACE-mode routes: launches, TLEs, space weather.
- *
- * Each handler tries the live proxy first, falls back to last-good cache on
- * upstream failure, and only 502s if there's no cached payload at all. The
- * shared `ApiResult<T>` envelope carries a `status` ('LIVE' / 'REALTIME' /
- * 'SNAPSHOT') and optional `ageMs` so the frontend StatusBadge stays honest.
+ * SPACE-mode routes: launches, TLEs, space weather, YouTube live resolve,
+ * Near-Earth Objects (JPL CAD), and Humans in Space crew manifest.
  */
 
 import type { FastifyInstance } from 'fastify';
-import type { ApiResult, FeedStatus, Launch, SpaceWeather, TLE } from '@horizon/shared';
+import type {
+  ApiResult,
+  CrewManifest,
+  FeedStatus,
+  Launch,
+  NearEarthObject,
+  SpaceWeather,
+  TLE,
+} from '@horizon/shared';
 import type { LL2Client } from '../proxy/ll2.js';
 import type { SwpcClient } from '../proxy/swpc.js';
 import type { CelestrakClient } from '../proxy/celestrak.js';
 import type { YouTubeLiveClient, LiveLookup } from '../proxy/youtube.js';
+import type { DeepSpaceClient } from '../proxy/deepspace.js';
 
 interface Deps {
   ll2: LL2Client;
   swpc: SwpcClient;
   tle: CelestrakClient;
   youtube: YouTubeLiveClient;
+  deepspace: DeepSpaceClient;
 }
 
 function ok<T>(data: T, status: FeedStatus, ageMs?: number): ApiResult<T> {
@@ -27,6 +33,13 @@ function ok<T>(data: T, status: FeedStatus, ageMs?: number): ApiResult<T> {
 
 function err(message: string, code?: string): ApiResult<never> {
   return code ? { ok: false, error: message, code } : { ok: false, error: message };
+}
+
+function parseBoundedNumber(raw: string | undefined, fallback: number, min: number, max: number): number | null {
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < min || n > max) return null;
+  return n;
 }
 
 export function registerSpaceRoutes(app: FastifyInstance, deps: Deps): void {
@@ -57,7 +70,7 @@ export function registerSpaceRoutes(app: FastifyInstance, deps: Deps): void {
 
   app.get<{ Params: { catnr: string } }>('/api/tle/:catnr', async (req, reply) => {
     const catnr = Number.parseInt(req.params.catnr, 10);
-    if (!Number.isFinite(catnr) || catnr <= 0) {
+    if (!Number.isFinite(catnr) || catnr <= 0 || catnr > 9_999_999) {
       return reply.code(400).send(err('catnr must be a positive integer', 'BAD_CATNR'));
     }
     try {
@@ -88,8 +101,10 @@ export function registerSpaceRoutes(app: FastifyInstance, deps: Deps): void {
   );
 
   app.get<{ Querystring: { lat?: string } }>('/api/spaceweather', async (req, reply) => {
-    const lat = Number(req.query.lat);
-    const latitude = Number.isFinite(lat) ? lat : 13.7563;
+    const latitude = parseBoundedNumber(req.query.lat, 13.7563, -90, 90);
+    if (latitude === null) {
+      return reply.code(400).send(err('lat must be between -90 and 90', 'BAD_COORDS'));
+    }
     try {
       const { data, ageMs } = await deps.swpc.get(latitude);
       return ok<SpaceWeather>(data, 'LIVE', ageMs);
@@ -98,6 +113,30 @@ export function registerSpaceRoutes(app: FastifyInstance, deps: Deps): void {
       if (cached) return ok<SpaceWeather>(cached.data, 'SNAPSHOT', cached.ageMs);
       app.log.warn({ err: e }, 'swpc failed, no cache');
       return reply.code(502).send(err('space weather upstream unavailable', 'SWPC_DOWN'));
+    }
+  });
+
+  app.get('/api/neos', async (_req, reply) => {
+    try {
+      const { data, ageMs } = await deps.deepspace.neos();
+      return ok<NearEarthObject[]>(data, 'SNAPSHOT', ageMs);
+    } catch (e) {
+      const cached = deps.deepspace.lastGoodNeos();
+      if (cached) return ok<NearEarthObject[]>(cached.data, 'SNAPSHOT', cached.ageMs);
+      app.log.warn({ err: e }, 'jpl neo feed failed, no cache');
+      return reply.code(502).send(err('NEO feed unavailable', 'NEO_DOWN'));
+    }
+  });
+
+  app.get('/api/crew', async (_req, reply) => {
+    try {
+      const { data, ageMs } = await deps.deepspace.crew();
+      return ok<CrewManifest>(data, 'SNAPSHOT', ageMs);
+    } catch (e) {
+      const cached = deps.deepspace.lastGoodCrew();
+      if (cached) return ok<CrewManifest>(cached.data, 'SNAPSHOT', cached.ageMs);
+      app.log.warn({ err: e }, 'crew manifest feed failed, no cache');
+      return reply.code(502).send(err('crew manifest unavailable', 'CREW_DOWN'));
     }
   });
 }

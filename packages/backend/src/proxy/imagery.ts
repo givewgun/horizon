@@ -1,10 +1,9 @@
 /**
- * Satellite imagery proxy.
+ * Geostationary full-disk satellite imagery proxy.
  *
- * Hides upstream CDN details (NESDIS for GOES, JMA for Himawari) and returns
- * the most recent full-disk image as a single binary response. The backend
- * caches the bytes for 5 min so we don't hammer NOAA/JMA when many tabs are
- * open. CORS handling lives here — the SPA does a same-origin GET.
+ * Hides upstream CDN details (NESDIS GOES-19 East / GOES-18 West, CIRA & BoM
+ * Himawari-9) and returns the latest full-disk image as a same-origin binary
+ * response with 5-minute caching and multi-mirror failover.
  */
 
 import { TtlCache } from './cache.js';
@@ -16,53 +15,70 @@ export type ImagerySector = 'goes-east' | 'goes-west' | 'himawari';
 export type ImageryProduct = 'geocolor' | 'ir' | 'wv';
 
 interface UpstreamSpec {
-  url: string;
+  urls: string[];
   contentType: string;
 }
 
-// URLs verified working 2026-05-24. NESDIS full-disk 1808px images for GOES;
-// BoM Australia for Himawari (only GeoColor — IR/WV mirrors are unstable, so
-// they fall back to GeoColor with the same downstream cache key).
+// GOES-19 became operational GOES-East in April 2025 (replacing GOES-16).
+// Each sector/product defines ordered fallback mirrors for resilience.
 const URL_MAP: Record<ImagerySector, Record<ImageryProduct, UpstreamSpec>> = {
   'goes-east': {
     geocolor: {
-      url: 'https://cdn.star.nesdis.noaa.gov/GOES16/ABI/FD/GEOCOLOR/1808x1808.jpg',
+      urls: [
+        'https://cdn.star.nesdis.noaa.gov/GOES19/ABI/FD/GEOCOLOR/1808x1808.jpg',
+        'https://cdn.star.nesdis.noaa.gov/GOES16/ABI/FD/GEOCOLOR/1808x1808.jpg',
+      ],
       contentType: 'image/jpeg',
     },
     ir: {
-      url: 'https://cdn.star.nesdis.noaa.gov/GOES16/ABI/FD/13/1808x1808.jpg',
+      urls: [
+        'https://cdn.star.nesdis.noaa.gov/GOES19/ABI/FD/13/1808x1808.jpg',
+        'https://cdn.star.nesdis.noaa.gov/GOES16/ABI/FD/13/1808x1808.jpg',
+      ],
       contentType: 'image/jpeg',
     },
     wv: {
-      url: 'https://cdn.star.nesdis.noaa.gov/GOES16/ABI/FD/09/1808x1808.jpg',
+      urls: [
+        'https://cdn.star.nesdis.noaa.gov/GOES19/ABI/FD/09/1808x1808.jpg',
+        'https://cdn.star.nesdis.noaa.gov/GOES16/ABI/FD/09/1808x1808.jpg',
+      ],
       contentType: 'image/jpeg',
     },
   },
   'goes-west': {
     geocolor: {
-      url: 'https://cdn.star.nesdis.noaa.gov/GOES18/ABI/FD/GEOCOLOR/1808x1808.jpg',
+      urls: ['https://cdn.star.nesdis.noaa.gov/GOES18/ABI/FD/GEOCOLOR/1808x1808.jpg'],
       contentType: 'image/jpeg',
     },
     ir: {
-      url: 'https://cdn.star.nesdis.noaa.gov/GOES18/ABI/FD/13/1808x1808.jpg',
+      urls: ['https://cdn.star.nesdis.noaa.gov/GOES18/ABI/FD/13/1808x1808.jpg'],
       contentType: 'image/jpeg',
     },
     wv: {
-      url: 'https://cdn.star.nesdis.noaa.gov/GOES18/ABI/FD/09/1808x1808.jpg',
+      urls: ['https://cdn.star.nesdis.noaa.gov/GOES18/ABI/FD/09/1808x1808.jpg'],
       contentType: 'image/jpeg',
     },
   },
   himawari: {
     geocolor: {
-      url: 'https://www.bom.gov.au/gms/IDE00135.jpg',
+      urls: [
+        'https://rammb.cira.colostate.edu/ramsdis/online/images/latest/himawari-8/full_disk_ahi_true_color.jpg',
+        'https://www.bom.gov.au/gms/IDE00135.jpg',
+      ],
       contentType: 'image/jpeg',
     },
     ir: {
-      url: 'https://www.bom.gov.au/gms/IDE00135.jpg',
+      urls: [
+        'https://rammb.cira.colostate.edu/ramsdis/online/images/latest/himawari-8/full_disk_ahi_infrared.jpg',
+        'https://www.bom.gov.au/gms/IDE00135.jpg',
+      ],
       contentType: 'image/jpeg',
     },
     wv: {
-      url: 'https://www.bom.gov.au/gms/IDE00135.jpg',
+      urls: [
+        'https://rammb.cira.colostate.edu/ramsdis/online/images/latest/himawari-8/full_disk_ahi_water_vapor.jpg',
+        'https://www.bom.gov.au/gms/IDE00135.jpg',
+      ],
       contentType: 'image/jpeg',
     },
   },
@@ -73,8 +89,11 @@ export interface ImageryResult {
   contentType: string;
 }
 
+const BROWSER_UA =
+  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+
 export class ImageryClient {
-  private cache = new TtlCache<ImageryResult>(IMAGE_TTL_MS);
+  private cache = new TtlCache<ImageryResult>(IMAGE_TTL_MS, 20);
 
   async latest(
     sector: ImagerySector,
@@ -86,22 +105,40 @@ export class ImageryClient {
     }
     const key = `${sector}:${product}`;
     return this.cache.get(key, async () => {
-      const ac = new AbortController();
-      const t = setTimeout(() => ac.abort(), 12000);
-      try {
-        const res = await fetch(spec.url, { method: 'GET', signal: ac.signal });
-        if (!res.ok) {
-          throw new UpstreamError(
-            `imagery upstream ${res.status} ${res.statusText}`,
-            res.status,
-            spec.url,
-          );
+      let lastErr: unknown;
+      for (const url of spec.urls) {
+        const ac = new AbortController();
+        const t = setTimeout(() => ac.abort(), 12_000);
+        try {
+          const res = await fetch(url, {
+            method: 'GET',
+            headers: { 'User-Agent': BROWSER_UA, Accept: 'image/*' },
+            signal: ac.signal,
+          });
+          if (!res.ok) {
+            lastErr = new UpstreamError(
+              `imagery upstream ${res.status} ${res.statusText}`,
+              res.status,
+              url,
+            );
+            continue;
+          }
+          const buf = Buffer.from(await res.arrayBuffer());
+          if (buf.length < 1024) {
+            lastErr = new UpstreamError('imagery payload too small', undefined, url);
+            continue;
+          }
+          const ct = res.headers.get('content-type') ?? spec.contentType;
+          return { bytes: buf, contentType: ct.split(';')[0]!.trim() || spec.contentType };
+        } catch (err) {
+          lastErr = err;
+        } finally {
+          clearTimeout(t);
         }
-        const buf = Buffer.from(await res.arrayBuffer());
-        return { bytes: buf, contentType: spec.contentType };
-      } finally {
-        clearTimeout(t);
       }
+      throw lastErr instanceof Error
+        ? lastErr
+        : new UpstreamError(`all imagery mirrors failed for ${sector}/${product}`);
     });
   }
 

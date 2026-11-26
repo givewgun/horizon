@@ -1,20 +1,19 @@
 /**
- * NOAA SWPC: planetary K-index, solar-wind plasma + IMF, GOES X-ray flux.
+ * NOAA SWPC: planetary K-index, 3-day forecast, RTSW solar-wind plasma + IMF,
+ * GOES X-ray flux, NOAA R/S/G space-weather scales, F10.7 cm solar flux, and
+ * live SWPC alerts/watches/warnings.
  *
- * Each subscription degrades independently — if solar-wind 404s but K-index
- * works, we still ship a useful payload. The route only fails the whole
- * SpaceWeather call when even the K-index has no fresh AND no cached value.
- *
- * Aurora likelihood is a coarse rule keyed on |latitude|, Kp, and Bz (a
- * southward Bz lowers the threshold). It is intentionally conservative — we
- * don't have a per-location ovation forecast and we'd rather understate than
- * promise.
+ * Each sub-feed degrades independently. Global telemetry is cached once under
+ * `sw:global`, and latitude-specific `auroraLikelihood` is computed cheaply
+ * per request so users across different cities never cause redundant SWPC calls.
  */
 
 import type {
   KpReading,
+  NoaaScales,
   SolarWindSnapshot,
   SpaceWeather,
+  SpaceWeatherAlert,
   XrayFluxSnapshot,
 } from '@horizon/shared';
 import { TtlCache } from './cache.js';
@@ -22,17 +21,18 @@ import { fetchUpstream } from './http.js';
 
 const TTL_MS = 5 * 60_000;
 
-// Primary K-index products. Format: array-of-arrays, row 0 = header.
-// We probe both because SWPC has been known to flip the canonical URL.
 const KP_URLS = [
   'https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json',
   'https://services.swpc.noaa.gov/json/planetary_k_index_1m.json',
 ];
 const KP_FORECAST_URL =
   'https://services.swpc.noaa.gov/products/noaa-planetary-k-index-forecast.json';
-const PLASMA_URL = 'https://services.swpc.noaa.gov/products/solar-wind/plasma-2-hour.json';
-const MAG_URL = 'https://services.swpc.noaa.gov/products/solar-wind/mag-2-hour.json';
+const RTSW_WIND_URL = 'https://services.swpc.noaa.gov/json/rtsw/rtsw_wind_1m.json';
+const RTSW_MAG_URL = 'https://services.swpc.noaa.gov/json/rtsw/rtsw_mag_1m.json';
 const XRAY_URL = 'https://services.swpc.noaa.gov/json/goes/primary/xrays-1-day.json';
+const SCALES_URL = 'https://services.swpc.noaa.gov/products/noaa-scales.json';
+const F107_URL = 'https://services.swpc.noaa.gov/json/f107_cm_flux.json';
+const ALERTS_URL = 'https://services.swpc.noaa.gov/products/alerts.json';
 
 type Row = (string | number | null)[];
 
@@ -58,86 +58,143 @@ function findColumn(header: Row, candidates: string[]): number {
   return -1;
 }
 
-function parseKpProduct(body: unknown, kind: KpReading['kind']): KpReading[] {
-  if (!Array.isArray(body) || body.length < 2) return [];
-  const header = body[0] as Row;
-  const rows = body.slice(1) as Row[];
-  const tIdx = findColumn(header, ['time']);
-  const kIdx = findColumn(header, ['kp']);
-  if (tIdx < 0 || kIdx < 0) return [];
-  const out: KpReading[] = [];
-  for (const row of rows) {
-    const time = parseTime(row[tIdx]);
-    const kp = pickNumber(row[kIdx]);
-    if (!time || kp === null) continue;
-    out.push({ time, kp, kind });
-  }
-  return out;
+function normalizeKind(raw: unknown, fallback: KpReading['kind']): KpReading['kind'] {
+  const s = String(raw ?? '').toLowerCase();
+  if (s === 'observed' || s === 'estimated' || s === 'predicted') return s;
+  return fallback;
 }
 
-function parseKpJsonObject(body: unknown, kind: KpReading['kind']): KpReading[] {
-  if (!Array.isArray(body)) return [];
+/** Parse either NOAA array-of-arrays OR modern array-of-objects Kp feeds. */
+export function parseKpFeed(body: unknown, defaultKind: KpReading['kind']): KpReading[] {
+  if (!Array.isArray(body) || body.length === 0) return [];
+  const first = body[0];
+
+  // Legacy array-of-arrays: row 0 = column header.
+  if (Array.isArray(first)) {
+    if (body.length < 2) return [];
+    const header = first as Row;
+    const rows = body.slice(1) as Row[];
+    const tIdx = findColumn(header, ['time']);
+    const kIdx = findColumn(header, ['kp']);
+    const obsIdx = findColumn(header, ['observed']);
+    const scaleIdx = findColumn(header, ['noaa_scale', 'scale']);
+    if (tIdx < 0 || kIdx < 0) return [];
+    const out: KpReading[] = [];
+    for (const row of rows) {
+      const time = parseTime(row[tIdx]);
+      const kp = pickNumber(row[kIdx]);
+      if (!time || kp === null) continue;
+      const scaleRaw = scaleIdx >= 0 ? row[scaleIdx] : null;
+      const noaaScale = typeof scaleRaw === 'string' && scaleRaw.length > 0 ? scaleRaw : undefined;
+      out.push({
+        time,
+        kp,
+        kind: obsIdx >= 0 ? normalizeKind(row[obsIdx], defaultKind) : defaultKind,
+        ...(noaaScale !== undefined && { noaaScale }),
+      });
+    }
+    return out;
+  }
+
+  // Modern array-of-objects (SWPC v2 format): { time_tag, Kp | kp | estimated_kp | kp_index, observed?, noaa_scale? }
   const out: KpReading[] = [];
-  for (const row of body as Array<Record<string, unknown>>) {
-    const time = parseTime(row.time_tag);
-    const kp = pickNumber(row.kp_index ?? row.kp);
+  for (const item of body as Array<Record<string, unknown>>) {
+    if (!item || typeof item !== 'object') continue;
+    const time = parseTime(item.time_tag ?? item.time);
+    const kp = pickNumber(item.Kp ?? item.estimated_kp ?? item.kp ?? item.kp_index);
     if (!time || kp === null) continue;
-    out.push({ time, kp, kind });
+    const noaaScale =
+      typeof item.noaa_scale === 'string' && item.noaa_scale.length > 0
+        ? item.noaa_scale
+        : undefined;
+    out.push({
+      time,
+      kp,
+      kind: normalizeKind(item.observed, defaultKind),
+      ...(noaaScale !== undefined && { noaaScale }),
+    });
   }
   return out;
 }
 
 async function fetchKpObserved(): Promise<KpReading[]> {
-  for (const url of KP_URLS) {
+  for (let i = 0; i < KP_URLS.length; i += 1) {
+    const url = KP_URLS[i]!;
+    const fallbackKind: KpReading['kind'] = i === 0 ? 'observed' : 'estimated';
     try {
       const body = await fetchUpstream(url);
-      const asArray = parseKpProduct(body, 'estimated');
-      if (asArray.length > 0) return asArray;
-      const asObjects = parseKpJsonObject(body, 'estimated');
-      if (asObjects.length > 0) return asObjects;
+      const parsed = parseKpFeed(body, fallbackKind);
+      if (parsed.length > 0) return parsed;
     } catch {
-      // try next
+      // try next mirror
     }
   }
   return [];
 }
 
-async function fetchPlasma(): Promise<SolarWindSnapshot | null> {
-  try {
-    const body = (await fetchUpstream(PLASMA_URL)) as Row[];
-    if (!Array.isArray(body) || body.length < 2) return null;
-    const header = body[0]!;
-    const tIdx = findColumn(header, ['time']);
-    const speedIdx = findColumn(header, ['speed']);
-    const densIdx = findColumn(header, ['density']);
-    const last = body.at(-1);
-    if (!last) return null;
-    const time = parseTime(last[tIdx]);
-    const speed = pickNumber(last[speedIdx]);
-    const density = pickNumber(last[densIdx]);
-    if (!time || speed === null || density === null) return null;
-    return { time, speedKms: speed, densityPcc: density, bzNt: 0 };
-  } catch {
+/**
+ * Parse NOAA RTSW 1-minute solar wind JSON (newest-first array of objects).
+ * Prefers `active: true` readings with non-null speed & density, falling back
+ * to the newest valid reading from any source (ACE / DSCOVR / SOLAR1).
+ */
+export function parseRtswWind(body: unknown): Omit<SolarWindSnapshot, 'bzNt' | 'btNt'> | null {
+  if (!Array.isArray(body) || body.length === 0) return null;
+  const rows = body as Array<Record<string, unknown>>;
+
+  const pick = (requireActive: boolean): Omit<SolarWindSnapshot, 'bzNt' | 'btNt'> | null => {
+    for (const r of rows) {
+      if (!r || typeof r !== 'object') continue;
+      if (requireActive && r.active !== true) continue;
+      const time = parseTime(r.time_tag);
+      const speed = pickNumber(r.proton_speed);
+      const density = pickNumber(r.proton_density);
+      if (!time || speed === null || density === null) continue;
+      const temp = pickNumber(r.proton_temperature);
+      const source = typeof r.source === 'string' && r.source.length > 0 ? r.source : undefined;
+      return {
+        time,
+        speedKms: speed,
+        densityPcc: density,
+        ...(temp !== null && { temperatureK: temp }),
+        ...(source !== undefined && { source }),
+      };
+    }
     return null;
-  }
+  };
+
+  return pick(true) ?? pick(false);
 }
 
-async function fetchBz(): Promise<number | null> {
-  try {
-    const body = (await fetchUpstream(MAG_URL)) as Row[];
-    if (!Array.isArray(body) || body.length < 2) return null;
-    const header = body[0]!;
-    const bzIdx = findColumn(header, ['bz_gsm', 'bz']);
-    if (bzIdx < 0) return null;
-    const last = body.at(-1);
-    if (!last) return null;
-    return pickNumber(last[bzIdx]);
-  } catch {
+/**
+ * Parse NOAA RTSW 1-minute magnetometer JSON (newest-first array of objects).
+ */
+export function parseRtswMag(body: unknown): { bzNt: number; btNt?: number; time: string; source?: string } | null {
+  if (!Array.isArray(body) || body.length === 0) return null;
+  const rows = body as Array<Record<string, unknown>>;
+
+  const pick = (requireActive: boolean): { bzNt: number; btNt?: number; time: string; source?: string } | null => {
+    for (const r of rows) {
+      if (!r || typeof r !== 'object') continue;
+      if (requireActive && r.active !== true) continue;
+      const time = parseTime(r.time_tag);
+      const bz = pickNumber(r.bz_gsm ?? r.bz_gse);
+      if (!time || bz === null) continue;
+      const bt = pickNumber(r.bt);
+      const source = typeof r.source === 'string' && r.source.length > 0 ? r.source : undefined;
+      return {
+        bzNt: bz,
+        ...(bt !== null && { btNt: bt }),
+        time,
+        ...(source !== undefined && { source }),
+      };
+    }
     return null;
-  }
+  };
+
+  return pick(true) ?? pick(false);
 }
 
-function classify(longWm2: number): string {
+export function classifyFlare(longWm2: number): string {
   if (!Number.isFinite(longWm2) || longWm2 <= 0) return 'A';
   const tiers: Array<[string, number]> = [
     ['X', 1e-4],
@@ -159,7 +216,6 @@ async function fetchXray(): Promise<XrayFluxSnapshot | null> {
   try {
     const body = (await fetchUpstream(XRAY_URL)) as Array<Record<string, unknown>>;
     if (!Array.isArray(body) || body.length === 0) return null;
-    // Newest entries are at the end; energy band tagged in `energy` like "0.05-0.4nm" / "0.1-0.8nm".
     let shortWm2 = NaN;
     let longWm2 = NaN;
     let time = '';
@@ -179,63 +235,187 @@ async function fetchXray(): Promise<XrayFluxSnapshot | null> {
       time,
       shortWm2: Number.isNaN(shortWm2) ? 0 : shortWm2,
       longWm2,
-      flareClass: classify(longWm2),
+      flareClass: classifyFlare(longWm2),
     };
   } catch {
     return null;
   }
 }
 
-function auroraLikelihood(kp: number, latAbs: number, bz: number | null | undefined): number {
-  // Boundary moves equatorward with rising Kp; southward Bz pulls it ~3° more.
-  const bzBonus = bz !== null && bz !== undefined && bz < 0 ? 3 : 0;
-  const boundary = Math.max(40, 67 - kp * 2 - bzBonus);
+export function parseNoaaScales(body: unknown): NoaaScales | null {
+  if (!body || typeof body !== 'object') return null;
+  const entry = (body as Record<string, Record<string, unknown>>)['0'];
+  if (!entry || typeof entry !== 'object') return null;
+  const readLevel = (k: 'R' | 'S' | 'G'): { scale: number; text: string } => {
+    const v = entry[k] as Record<string, unknown> | undefined;
+    const scale = pickNumber(v?.Scale) ?? 0;
+    const text = typeof v?.Text === 'string' ? v.Text : 'none';
+    return { scale, text };
+  };
+  const dateStamp = typeof entry.DateStamp === 'string' ? entry.DateStamp : '';
+  const timeStamp = typeof entry.TimeStamp === 'string' ? entry.TimeStamp : '';
+  const updatedAt = dateStamp && timeStamp ? parseTime(`${dateStamp}T${timeStamp}Z`) ?? undefined : undefined;
+  return {
+    r: readLevel('R'),
+    s: readLevel('S'),
+    g: readLevel('G'),
+    ...(updatedAt !== undefined && { updatedAt }),
+  };
+}
+
+async function fetchF107(): Promise<number | null> {
+  try {
+    const body = (await fetchUpstream(F107_URL)) as Array<Record<string, unknown>>;
+    if (!Array.isArray(body) || body.length === 0) return null;
+    for (const row of body) {
+      const flux = pickNumber(row?.flux);
+      if (flux !== null && flux > 0) return Math.round(flux * 10) / 10;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchAlerts(): Promise<SpaceWeatherAlert[]> {
+  try {
+    const body = (await fetchUpstream(ALERTS_URL)) as Array<Record<string, unknown>>;
+    if (!Array.isArray(body)) return [];
+    const out: SpaceWeatherAlert[] = [];
+    for (const item of body.slice(0, 8)) {
+      const msg = String(item?.message ?? '');
+      const issuedAt = parseTime(item?.issue_datetime);
+      if (!msg || !issuedAt) continue;
+      const lines = msg
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l.length > 0);
+      const headline =
+        lines.find((l) => /^(WATCH|WARNING|ALERT|SUMMARY|EXTENDED WARNING):/i.test(l)) ??
+        lines[3] ??
+        lines[0] ??
+        'SWPC Advisory';
+      const upper = headline.toUpperCase();
+      const category: SpaceWeatherAlert['category'] = upper.includes('WARNING')
+        ? 'WARNING'
+        : upper.includes('ALERT')
+          ? 'ALERT'
+          : upper.includes('WATCH')
+            ? 'WATCH'
+            : 'SUMMARY';
+      out.push({
+        id: `${String(item?.product_id ?? 'swpc')}-${issuedAt}`,
+        issuedAt,
+        summary: headline.replace(/^(WATCH|WARNING|ALERT|SUMMARY|EXTENDED WARNING):\s*/i, ''),
+        category,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function computeAuroraLikelihood(
+  kp: number,
+  latAbs: number,
+  bz: number | null | undefined,
+): number {
+  const bzBonus = bz !== null && bz !== undefined && bz < -3 ? 4 : bz !== null && bz !== undefined && bz < 0 ? 2 : 0;
+  const boundary = Math.max(38, 67 - kp * 2.2 - bzBonus);
   if (latAbs >= boundary + 5) return 0.9;
-  if (latAbs >= boundary) return 0.6;
+  if (latAbs >= boundary) return 0.65;
   if (latAbs >= boundary - 5) return 0.3;
+  if (latAbs >= boundary - 10) return 0.1;
   return 0;
 }
 
+type GlobalSpaceWeather = Omit<SpaceWeather, 'auroraLikelihood'>;
+
 export class SwpcClient {
-  private cache = new TtlCache<SpaceWeather>(TTL_MS);
+  private cache = new TtlCache<GlobalSpaceWeather>(TTL_MS, 4);
+
+  private withAurora(data: GlobalSpaceWeather, latitude: number): SpaceWeather {
+    return {
+      ...data,
+      auroraLikelihood: computeAuroraLikelihood(
+        data.current.kp,
+        Math.abs(latitude),
+        data.solarWind?.bzNt ?? null,
+      ),
+    };
+  }
 
   async get(latitude = 13.7563): Promise<{ data: SpaceWeather; ageMs: number }> {
-    const key = `sw:${Math.round(latitude)}`;
-    return this.cache.get(key, async () => {
-      const [observed, fcstJson, plasma, bz, xray] = await Promise.all([
-        fetchKpObserved(),
-        fetchUpstream(KP_FORECAST_URL).catch(() => [] as unknown),
-        fetchPlasma(),
-        fetchBz(),
-        fetchXray(),
-      ]);
-      const forecast = parseKpProduct(fcstJson, 'predicted');
-      const current = observed.at(-1) ?? forecast[0];
+    const res = await this.cache.get('sw:global', async () => {
+      const [observed, fcstJson, windJson, magJson, xray, scalesJson, f107, alerts] =
+        await Promise.all([
+          fetchKpObserved(),
+          fetchUpstream(KP_FORECAST_URL).catch(() => [] as unknown),
+          fetchUpstream(RTSW_WIND_URL).catch(() => [] as unknown),
+          fetchUpstream(RTSW_MAG_URL).catch(() => [] as unknown),
+          fetchXray(),
+          fetchUpstream(SCALES_URL).catch(() => null as unknown),
+          fetchF107(),
+          fetchAlerts(),
+        ]);
+
+      const forecastAll = parseKpFeed(fcstJson, 'predicted');
+      let latestNonPredicted: KpReading | undefined;
+      for (let i = forecastAll.length - 1; i >= 0; i -= 1) {
+        if (forecastAll[i]!.kind !== 'predicted') {
+          latestNonPredicted = forecastAll[i];
+          break;
+        }
+      }
+      const current = observed.at(-1) ?? latestNonPredicted ?? forecastAll[0];
       if (!current) throw new Error('swpc: no Kp readings available');
-      const future = forecast.filter((r) => new Date(r.time).getTime() > Date.now());
+
+      const nowMs = Date.now();
+      const future = forecastAll.filter((r) => new Date(r.time).getTime() > nowMs);
+      const recentKp = observed.slice(-12);
+
+      const plasma = parseRtswWind(windJson);
+      const mag = parseRtswMag(magJson);
       const wind: SolarWindSnapshot | undefined =
         plasma !== null
-          ? { ...plasma, bzNt: bz ?? plasma.bzNt }
-          : bz !== null
+          ? {
+              ...plasma,
+              bzNt: mag?.bzNt ?? 0,
+              ...(mag?.btNt !== undefined && { btNt: mag.btNt }),
+            }
+          : mag !== null
             ? {
-                time: new Date().toISOString(),
+                time: mag.time,
                 speedKms: 0,
                 densityPcc: 0,
-                bzNt: bz,
+                bzNt: mag.bzNt,
+                ...(mag.btNt !== undefined && { btNt: mag.btNt }),
+                ...(mag.source !== undefined && { source: mag.source }),
               }
             : undefined;
+
+      const noaaScales = parseNoaaScales(scalesJson);
+
       return {
         current,
         forecast: future.slice(0, 24),
-        auroraLikelihood: auroraLikelihood(current.kp, Math.abs(latitude), wind?.bzNt ?? null),
+        ...(recentKp.length > 0 && { recentKp }),
         ...(wind !== undefined && { solarWind: wind }),
         ...(xray !== null && { xray }),
+        ...(noaaScales !== null && { noaaScales }),
+        ...(f107 !== null && { f107Flux: f107 }),
+        ...(alerts.length > 0 && { alerts }),
         fetchedAt: new Date().toISOString(),
       };
     });
+
+    return { data: this.withAurora(res.data, latitude), ageMs: res.ageMs };
   }
 
   lastGood(latitude = 13.7563): { data: SpaceWeather; ageMs: number } | undefined {
-    return this.cache.lastGood(`sw:${Math.round(latitude)}`);
+    const cached = this.cache.lastGood('sw:global');
+    if (!cached) return undefined;
+    return { data: this.withAurora(cached.data, latitude), ageMs: cached.ageMs };
   }
 }

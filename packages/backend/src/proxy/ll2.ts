@@ -5,6 +5,9 @@
  * browser. `normalizeLaunch` projects it to the shared `Launch` type and is
  * the only thing the frontend ever sees, so any LL2 field rename only touches
  * this file.
+ *
+ * Supports both LL2 v2.3.0 (`vid_urls`, `image.image_url`) and legacy v2.2
+ * (`vidURLs`, string `image`) schemas transparently.
  */
 
 import type { Launch, LaunchNetPrecision, Webcast } from '@horizon/shared';
@@ -26,7 +29,7 @@ const PRECISION_MAP: Record<string, LaunchNetPrecision> = {
 
 interface LL2Pad {
   name?: string;
-  location?: { name?: string; country_code?: string };
+  location?: { name?: string; country_code?: string; country?: { alpha_3_code?: string; alpha_2_code?: string } };
   latitude?: number | string | null;
   longitude?: number | string | null;
 }
@@ -37,10 +40,16 @@ interface LL2VidUrl {
   priority?: number;
   title?: string;
 }
+interface LL2Image {
+  image_url?: string;
+  thumbnail_url?: string;
+}
 interface LL2Launch {
   id?: string;
   name?: string;
   net?: string;
+  window_start?: string | null;
+  window_end?: string | null;
   net_precision?: { name?: string; abbrev?: string } | string;
   status?: { abbrev?: string; name?: string };
   launch_service_provider?: { name?: string; type?: { name?: string } | string };
@@ -53,9 +62,14 @@ interface LL2Launch {
   };
   pad?: LL2Pad;
   webcast_live?: boolean;
+  /** LL2 v2.3.0 snake_case field */
+  vid_urls?: LL2VidUrl[];
+  /** LL2 v2.2 legacy camelCase field */
   vidURLs?: LL2VidUrl[];
   weather_concerns?: string | null;
+  image?: LL2Image | string | null;
   url?: string;
+  slug?: string;
 }
 interface LL2UpcomingEnvelope {
   results?: LL2Launch[];
@@ -99,6 +113,29 @@ function pickWebcasts(raw: LL2VidUrl[] | undefined): Webcast[] {
   return out;
 }
 
+function pickImageUrl(img: LL2Launch['image']): string | undefined {
+  if (typeof img === 'string' && img.startsWith('http')) return img;
+  if (img && typeof img === 'object') {
+    const candidate = img.thumbnail_url ?? img.image_url;
+    if (typeof candidate === 'string' && candidate.startsWith('http')) return candidate;
+  }
+  return undefined;
+}
+
+function pickCanonicalUrl(src: LL2Launch): string | undefined {
+  // LL2's `url` field points to the API JSON endpoint in v2.3.0; prefer human web page if slug present.
+  if (typeof src.slug === 'string' && src.slug.length > 0) {
+    return `https://nextspaceflight.com/launches/details/?search=${encodeURIComponent(src.name ?? src.slug)}`;
+  }
+  if (typeof src.url === 'string' && src.url.length > 0 && !src.url.includes('/2.3.0/launches/')) {
+    return src.url;
+  }
+  if (typeof src.id === 'string' && src.id.length > 0) {
+    return `https://thespacedevs.com/launch/${src.id}`;
+  }
+  return src.url;
+}
+
 export function normalizeLaunch(src: LL2Launch): Launch {
   const provider = src.launch_service_provider?.name ?? 'Unknown';
   const providerType =
@@ -111,11 +148,21 @@ export function normalizeLaunch(src: LL2Launch): Launch {
     typeof src.mission?.orbit === 'string'
       ? src.mission.orbit
       : src.mission?.orbit?.name;
+  const countryCode =
+    src.pad?.location?.country_code ??
+    src.pad?.location?.country?.alpha_3_code ??
+    src.pad?.location?.country?.alpha_2_code;
+  const rawVids = Array.isArray(src.vid_urls) ? src.vid_urls : src.vidURLs;
+  const imageUrl = pickImageUrl(src.image);
+  const canonicalUrl = pickCanonicalUrl(src);
+
   return {
     id: src.id ?? 'unknown',
     name: src.name ?? 'Unnamed launch',
     net: src.net ?? new Date().toISOString(),
     netPrecision: pickPrecision(src.net_precision),
+    ...(typeof src.window_start === 'string' && src.window_start.length > 0 && { windowStart: src.window_start }),
+    ...(typeof src.window_end === 'string' && src.window_end.length > 0 && { windowEnd: src.window_end }),
     status: {
       abbrev: src.status?.abbrev ?? 'TBD',
       name: src.status?.name ?? 'To Be Determined',
@@ -139,23 +186,24 @@ export function normalizeLaunch(src: LL2Launch): Launch {
       return {
         name: src.pad?.name ?? 'Unknown pad',
         ...(src.pad?.location?.name !== undefined && { locationName: src.pad.location.name }),
-        ...(src.pad?.location?.country_code !== undefined && { countryCode: src.pad.location.country_code }),
+        ...(countryCode !== undefined && { countryCode }),
         ...(lat !== undefined && { latitude: lat }),
         ...(lon !== undefined && { longitude: lon }),
       };
     })(),
     webcastLive: src.webcast_live === true,
-    webcasts: pickWebcasts(src.vidURLs),
+    webcasts: pickWebcasts(rawVids),
     ...(typeof src.weather_concerns === 'string' && src.weather_concerns.length > 0 && {
       weatherConcerns: src.weather_concerns,
     }),
-    ...(src.url !== undefined && { url: src.url }),
+    ...(imageUrl !== undefined && { imageUrl }),
+    ...(canonicalUrl !== undefined && { url: canonicalUrl }),
   };
 }
 
 export class LL2Client {
-  private upcomingCache = new TtlCache<Launch[]>(UPCOMING_TTL_MS);
-  private detailCache = new TtlCache<Launch>(DETAIL_TTL_MS);
+  private upcomingCache = new TtlCache<Launch[]>(UPCOMING_TTL_MS, 20);
+  private detailCache = new TtlCache<Launch>(DETAIL_TTL_MS, 100);
 
   constructor(private readonly base: string) {}
 

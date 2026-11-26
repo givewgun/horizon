@@ -51,6 +51,9 @@ export interface Launch {
   /** ISO 8601 UTC; "no earlier than" target time */
   net: string;
   netPrecision: LaunchNetPrecision;
+  /** Launch window start/end ISO 8601 UTC, if published */
+  windowStart?: string;
+  windowEnd?: string;
   status: LaunchStatus;
   provider: { name: string; type?: string };
   rocket: { name: string };
@@ -64,6 +67,8 @@ export interface Launch {
   webcastLive: boolean;
   webcasts: Webcast[];
   weatherConcerns?: string;
+  /** Rocket / mission hero image if provided by LL2 */
+  imageUrl?: string;
   /** Canonical detail page on TSD that's always safe to link. */
   url?: string;
 }
@@ -91,9 +96,14 @@ export interface SatellitePosition {
 }
 
 export interface SatellitePass {
-  /** ISO 8601 start of visibility window */
+  /** ISO 8601 start of visibility window (AOS) */
   start: string;
+  /** ISO 8601 end of visibility window (LOS) */
   end: string;
+  /** ISO 8601 time of maximum elevation (TCA) */
+  peakTime?: string;
+  /** Duration in seconds */
+  durationSec?: number;
   /** Maximum elevation in degrees (0..90) */
   maxElevationDeg: number;
   /** Compass bearing at start, in degrees (0..360) */
@@ -138,6 +148,8 @@ export interface KpReading {
   kp: number;
   /** "observed" | "estimated" | "predicted" */
   kind: 'observed' | 'estimated' | 'predicted';
+  /** NOAA G-scale tag if present, e.g. "G1" */
+  noaaScale?: string;
 }
 
 export interface SolarWindSnapshot {
@@ -149,6 +161,12 @@ export interface SolarWindSnapshot {
   densityPcc: number;
   /** Interplanetary-magnetic-field Bz GSM, nT (negative = southward = aurora-favourable) */
   bzNt: number;
+  /** Total IMF magnitude Bt, nT */
+  btNt?: number;
+  /** Proton temperature, K */
+  temperatureK?: number;
+  /** Upstream spacecraft source, e.g. "DSCOVR", "ACE", "SOLAR1" */
+  source?: string;
 }
 
 export interface XrayFluxSnapshot {
@@ -162,37 +180,157 @@ export interface XrayFluxSnapshot {
   flareClass: string;
 }
 
+export interface NoaaScaleLevel {
+  scale: number;
+  text: string;
+}
+
+export interface NoaaScales {
+  /** Radio Blackouts (R0–R5) */
+  r: NoaaScaleLevel;
+  /** Solar Radiation Storms (S0–S5) */
+  s: NoaaScaleLevel;
+  /** Geomagnetic Storms (G0–G5) */
+  g: NoaaScaleLevel;
+  updatedAt?: string;
+}
+
+export interface SpaceWeatherAlert {
+  id: string;
+  issuedAt: string;
+  summary: string;
+  category: 'WATCH' | 'WARNING' | 'ALERT' | 'SUMMARY';
+}
+
 export interface SpaceWeather {
   current: KpReading;
   forecast: KpReading[];
+  /** Recent observed Kp trend */
+  recentKp?: KpReading[];
   /** 0..1 likelihood of aurora visibility at the requested latitude */
   auroraLikelihood?: number;
   solarWind?: SolarWindSnapshot;
   xray?: XrayFluxSnapshot;
+  noaaScales?: NoaaScales;
+  /** 10.7 cm solar radio flux (sfu) */
+  f107Flux?: number;
+  alerts?: SpaceWeatherAlert[];
   fetchedAt: string;
 }
 
-// ---------- Weather ----------
+// ---------- Deep Space Ops (NEOs & Humans in Space) ----------
+export interface NearEarthObject {
+  designation: string;
+  /** ISO 8601 UTC close approach time */
+  closeApproachAt: string;
+  /** Nominal miss distance in Lunar Distances (1 LD ≈ 384,400 km) */
+  distanceLd: number;
+  /** Nominal miss distance in Astronomical Units */
+  distanceAu: number;
+  /** Relative velocity at close approach, km/s */
+  velocityKms: number;
+  /** Absolute visual magnitude H */
+  absMagnitudeH: number;
+  /** Estimated diameter range in meters (derived from H assuming albedo 0.05–0.25) */
+  estDiameterMinM: number;
+  estDiameterMaxM: number;
+}
+
+export interface Astronaut {
+  name: string;
+  craft: string;
+  agency?: string;
+  position?: string;
+  country?: string;
+  launchedAt?: string;
+}
+
+export interface CrewManifest {
+  total: number;
+  issExpedition?: number;
+  people: Astronaut[];
+  fetchedAt: string;
+}
+
+// ---------- Earth Hazards (USGS Earthquakes + NASA EONET) ----------
+export interface Earthquake {
+  id: string;
+  magnitude: number;
+  place: string;
+  /** ISO 8601 UTC */
+  time: string;
+  lat: number;
+  lon: number;
+  depthKm: number;
+  tsunami: boolean;
+  alert?: 'green' | 'yellow' | 'orange' | 'red';
+  url?: string;
+}
+
+export interface NaturalEvent {
+  id: string;
+  title: string;
+  category: string;
+  lat: number;
+  lon: number;
+  /** ISO 8601 UTC */
+  date: string;
+  magnitudeValue?: number;
+  magnitudeUnit?: string;
+  link?: string;
+}
+
+export interface EarthHazards {
+  earthquakes: Earthquake[];
+  events: NaturalEvent[];
+  fetchedAt: string;
+}
+
+// ---------- Weather & Air Quality ----------
+export interface AirQualitySnapshot {
+  usAqi: number;
+  pm25: number;
+  pm10: number;
+  uvIndex?: number;
+}
+
 export interface CurrentWeather {
   temperatureC: number;
+  apparentTemperatureC?: number;
+  humidityPct?: number;
+  pressureHpa?: number;
+  cloudCoverPct?: number;
   windKph: number;
+  windDirectionDeg?: number;
+  isDay?: boolean;
   /** WMO weather code (Open-Meteo). */
   weatherCode: number;
+  /** ISO 8601 UTC instant */
   at: string;
 }
 
 export interface HourlyForecastPoint {
+  /** ISO 8601 UTC instant */
   at: string;
   temperatureC: number;
   /** 0..100 */
   precipProbability: number;
+  weatherCode?: number;
+  windKph?: number;
 }
 
 export interface DailyForecastPoint {
+  /** Local YYYY-MM-DD date string */
   date: string;
   weatherCode: number;
   tMaxC: number;
   tMinC: number;
+  precipProbabilityMax?: number;
+  uvIndexMax?: number;
+  /** ISO 8601 UTC */
+  sunrise?: string;
+  /** ISO 8601 UTC */
+  sunset?: string;
 }
 
 export interface Forecast {
@@ -200,8 +338,11 @@ export interface Forecast {
   current: CurrentWeather;
   hourly: HourlyForecastPoint[];
   daily: DailyForecastPoint[];
-  /** IANA tz the upstream attached, may be useful for clients that want local hours. */
+  airQuality?: AirQualitySnapshot;
+  /** IANA tz the upstream attached */
   timezone?: string;
+  /** Offset from UTC in seconds for the requested location */
+  utcOffsetSeconds?: number;
   fetchedAt: string;
 }
 
@@ -214,6 +355,18 @@ export interface Webcam {
   thumbnailUrl?: string;
   location: { lat: number; lon: number; city?: string; country?: string };
   provider: 'windy' | 'youtube-fallback';
+}
+
+// ---------- System Status ----------
+export interface SystemStatus {
+  ok: boolean;
+  ts: string;
+  uptimeSec: number;
+  features: {
+    openWeather: boolean;
+    windy: boolean;
+    telegramBot: boolean;
+  };
 }
 
 // ---------- Generic envelope for API responses ----------
