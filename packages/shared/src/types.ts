@@ -373,7 +373,7 @@ export interface Webcam {
   provider: 'windy' | 'youtube-fallback';
 }
 
-export type LiveCamCategory = 'cities' | 'asia' | 'aurora' | 'space';
+export type LiveCamCategory = 'local' | 'cities' | 'asia' | 'aurora' | 'space';
 
 export interface LiveCamera {
   id: string;
@@ -384,6 +384,12 @@ export interface LiveCamera {
   category: LiveCamCategory;
   thumbnailUrl: string;
   watchUrl: string;
+}
+
+export interface LiveWebcamFeed {
+  country: string;
+  cameras: LiveCamera[];
+  fetchedAt: string;
 }
 
 export interface RadarFrame {

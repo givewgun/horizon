@@ -1,38 +1,64 @@
 /**
- * REAL Live Global City, Tokyo, Aurora & Space Webcams.
+ * REAL Live Global & Country-Aware 24/7 Webcams.
  *
- * Replaces the broken Windy weather-map iframe with dynamically resolved,
- * actively-live 24/7 YouTube camera streams from `/api/webcams/live`
- * (SkylineWebcams, EarthCam, TBS Tokyo Shinjuku/Haneda, Weathernews Alaska
- * Aurora, NASA ISS HD, NASASpaceflight, LabPadre Starbase).
+ * Automatically creates a dedicated first tab for the country the observer is
+ * in (defaulting to Thailand — Bangkok, Koh Samui, Koh Phangan, Phuket, etc. —
+ * and dynamically switching to major cities in Japan, UK, USA, France, etc.
+ * whenever the observer location changes!).
  */
 
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import type { ApiOk, LiveCamCategory, LiveCamera } from '@horizon/shared';
+import type { ApiOk, LiveCamCategory, LiveWebcamFeed } from '@horizon/shared';
 import { apiGetWithStatus } from '../../lib/api.js';
+import { useLocation } from '../../context/LocationContext.js';
 import { StatusBadge } from '../../components/common/StatusBadge.js';
 import { Skeleton } from '../../components/common/Skeleton.js';
 import { FeedFallback } from '../../components/common/FeedFallback.js';
 
-type CatFilter = 'all' | LiveCamCategory;
+type CatFilter = 'local' | 'all' | Exclude<LiveCamCategory, 'local'>;
 
-const CATEGORIES: ReadonlyArray<{ id: CatFilter; label: string }> = [
-  { id: 'all', label: 'All Live' },
-  { id: 'cities', label: 'Global Cities' },
-  { id: 'asia', label: 'Tokyo & Asia' },
-  { id: 'aurora', label: 'Aurora & Weather' },
-  { id: 'space', label: 'ISS & Space Pads' },
-];
+const COUNTRY_ALIASES: Record<string, string> = {
+  usa: 'United States',
+  us: 'United States',
+  texas: 'United States',
+  florida: 'United States',
+  california: 'United States',
+  uk: 'United Kingdom',
+  england: 'United Kingdom',
+  scotland: 'United Kingdom',
+  th: 'Thailand',
+  jp: 'Japan',
+};
+
+/** Extract `{ city, country }` from a ResolvedLocation label like "Bangkok, Thailand (default)". */
+export function parseCountryAndCity(label: string | undefined): { country: string; city?: string } {
+  if (!label) return { country: 'Thailand', city: 'Bangkok' };
+  const cleaned = label.replace(/\s*\([^)]*\)\s*/g, '').trim();
+  const parts = cleaned
+    .split(',')
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0);
+  if (parts.length === 0) return { country: 'Thailand', city: 'Bangkok' };
+  const rawCountry = parts[parts.length - 1]!;
+  const country = COUNTRY_ALIASES[rawCountry.toLowerCase()] ?? rawCountry;
+  const city = parts.length > 1 ? parts[0] : undefined;
+  return city ? { country, city } : { country };
+}
 
 export function CityWebcams(): JSX.Element {
-  const [category, setCategory] = useState<CatFilter>('all');
+  const { location } = useLocation();
+  const { country, city } = useMemo(() => parseCountryAndCity(location.label), [location.label]);
+
+  const [category, setCategory] = useState<CatFilter>('local');
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
-  const { data: result, isLoading, isError, refetch } = useQuery<ApiOk<LiveCamera[]>>({
-    queryKey: ['webcams', 'live'],
+  const { data: result, isLoading, isError, refetch } = useQuery<ApiOk<LiveWebcamFeed>>({
+    queryKey: ['webcams', 'live', country, city ?? ''],
     queryFn: async () => {
-      const r = await apiGetWithStatus<LiveCamera[]>('/webcams/live');
+      const params = new URLSearchParams({ country });
+      if (city) params.set('city', city);
+      const r = await apiGetWithStatus<LiveWebcamFeed>(`/webcams/live?${params.toString()}`);
       if (!r.ok) throw new Error(r.error);
       return r;
     },
@@ -40,44 +66,66 @@ export function CityWebcams(): JSX.Element {
     refetchInterval: 10 * 60_000,
   });
 
-  const cams = useMemo(() => result?.data ?? [], [result]);
+  const cams = useMemo(() => result?.data.cameras ?? [], [result]);
+  const localCount = useMemo(() => cams.filter((c) => c.category === 'local').length, [cams]);
+  const activeCountry = result?.data.country ?? country;
+
+  // If the current country happens to have 0 live streams, gracefully fall back to All Live.
+  const effectiveCategory: CatFilter =
+    category === 'local' && localCount === 0 && cams.length > 0 ? 'all' : category;
+
   const filtered = useMemo(
-    () => (category === 'all' ? cams : cams.filter((c) => c.category === category)),
-    [cams, category],
+    () => (effectiveCategory === 'all' ? cams : cams.filter((c) => c.category === effectiveCategory)),
+    [cams, effectiveCategory],
   );
   const active = useMemo(
     () => filtered.find((c) => c.id === selectedId) ?? filtered[0] ?? null,
     [filtered, selectedId],
   );
 
+  const categories: ReadonlyArray<{ id: CatFilter; label: string }> = [
+    { id: 'local', label: `📍 ${activeCountry}${localCount > 0 ? ` (${localCount})` : ''}` },
+    { id: 'all', label: 'All Live' },
+    { id: 'cities', label: 'Global Cities' },
+    { id: 'asia', label: 'Tokyo & Asia' },
+    { id: 'aurora', label: 'Aurora & Weather' },
+    { id: 'space', label: 'ISS & Space Pads' },
+  ];
+
   return (
     <section className="flex flex-col rounded-xl border border-mission-edge bg-mission-panel/70 p-3.5 shadow-lg sm:p-4">
       <header className="mb-2.5 flex items-center justify-between gap-2">
-        <h2 className="font-mono text-xs font-semibold uppercase tracking-widest text-slate-100">
-          Live Global Webcams · {cams.length > 0 ? `${cams.length} active` : '24/7'}
+        <h2 className="truncate font-mono text-xs font-semibold uppercase tracking-widest text-slate-100">
+          Live Webcams · {effectiveCategory === 'local' ? activeCountry : `${cams.length} global`}
         </h2>
         <StatusBadge status={active ? (result?.status ?? 'LIVE') : 'SNAPSHOT'} ageMs={result?.ageMs} />
       </header>
 
       <div className="mb-3 flex flex-wrap gap-1">
-        {CATEGORIES.map((c) => (
-          <button
-            key={c.id}
-            type="button"
-            onClick={() => {
-              setCategory(c.id);
-              setSelectedId(null);
-            }}
-            aria-pressed={category === c.id}
-            className={`rounded-full border px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-wider ${
-              category === c.id
-                ? 'border-mission-accent bg-mission-accent/15 text-mission-accent'
-                : 'border-mission-edge text-slate-400 hover:bg-mission-edge/40'
-            }`}
-          >
-            {c.label}
-          </button>
-        ))}
+        {categories.map((c) => {
+          const isLocal = c.id === 'local';
+          const pressed = effectiveCategory === c.id;
+          return (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => {
+                setCategory(c.id);
+                setSelectedId(null);
+              }}
+              aria-pressed={pressed}
+              className={`rounded-full border px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-wider ${
+                pressed
+                  ? isLocal
+                    ? 'border-orange-400 bg-orange-500/15 text-orange-300'
+                    : 'border-mission-accent bg-mission-accent/15 text-mission-accent'
+                  : 'border-mission-edge text-slate-400 hover:bg-mission-edge/40'
+              }`}
+            >
+              {c.label}
+            </button>
+          );
+        })}
       </div>
 
       {isLoading ? (

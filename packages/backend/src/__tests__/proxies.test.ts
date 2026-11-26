@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { TtlCache } from '../proxy/cache.js';
-import { extractActiveLiveVideoId, extractLiveStreamsFromPage } from '../proxy/youtube.js';
+import {
+  extractActiveLiveVideoId,
+  extractLiveSearchResults,
+  extractLiveStreamsFromPage,
+} from '../proxy/youtube.js';
 import { normalizeEonet, normalizeUsgs } from '../proxy/hazards.js';
 import { normalizeCrew, normalizeNeos } from '../proxy/deepspace.js';
 import { normalizeLaunch } from '../proxy/ll2.js';
@@ -83,6 +87,34 @@ describe('YouTube live detector', () => {
     expect(streams).toHaveLength(1);
     expect(streams[0]!.videoId).toBe('TOKYO123456');
     expect(streams[0]!.title).toBe('Shinjuku Live Cam');
+  });
+
+  it('extracts live country webcam results from YouTube search ytInitialData', () => {
+    const searchData = {
+      contents: [
+        {
+          videoRenderer: {
+            videoId: 'SAMUI123456',
+            title: { runs: [{ text: 'Koh Samui Lamai Beach Live Cam' }] },
+            ownerText: { runs: [{ text: 'The Real Samui Webcam' }] },
+            badges: [{ metadataBadgeRenderer: { style: 'BADGE_STYLE_TYPE_LIVE_NOW', label: 'LIVE' } }],
+          },
+        },
+        {
+          videoRenderer: {
+            videoId: 'VODVIDEO123',
+            title: { runs: [{ text: 'Old Bangkok Vlog' }] },
+            ownerText: { runs: [{ text: 'Traveler' }] },
+            badges: [],
+          },
+        },
+      ],
+    };
+    const html = `<script>var ytInitialData = ${JSON.stringify(searchData)};</script>`;
+    const results = extractLiveSearchResults(html);
+    expect(results).toHaveLength(1);
+    expect(results[0]!.videoId).toBe('SAMUI123456');
+    expect(results[0]!.channel).toBe('The Real Samui Webcam');
   });
 });
 

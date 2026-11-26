@@ -6,7 +6,7 @@
  * on non-live channel home pages (which previously played random/offline videos).
  */
 
-import type { LiveCamCategory, LiveCamera } from '@horizon/shared';
+import type { LiveCamCategory, LiveCamera, LiveWebcamFeed } from '@horizon/shared';
 import { TtlCache } from './cache.js';
 import { UpstreamError } from './http.js';
 
@@ -170,6 +170,90 @@ export function extractLiveStreamsFromPage(html: string): ExtractedStream[] {
   return out;
 }
 
+export interface SearchLiveResult {
+  videoId: string;
+  title: string;
+  channel: string;
+}
+
+/**
+ * Extract actively live broadcast results from a YouTube search page filtered
+ * with `sp=EgJAAQ%253D%253D` ("Live now"). Rejects upcoming/non-live items.
+ */
+export function extractLiveSearchResults(html: string): SearchLiveResult[] {
+  const m = html.match(/var ytInitialData = (\{[\s\S]*?\});<\/script>/);
+  if (!m?.[1]) return [];
+  let root: unknown;
+  try {
+    root = JSON.parse(m[1]);
+  } catch {
+    return [];
+  }
+
+  const out: SearchLiveResult[] = [];
+  const seen = new Set<string>();
+
+  const walk = (node: unknown): void => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    if (obj.videoRenderer && typeof obj.videoRenderer === 'object') {
+      const vr = obj.videoRenderer as Record<string, unknown>;
+      const id = vr.videoId;
+      if (typeof id === 'string' && /^[\w-]{11}$/.test(id) && !seen.has(id)) {
+        const badgeStr =
+          JSON.stringify(vr.badges ?? []) + JSON.stringify(vr.thumbnailOverlays ?? []);
+        const isLive =
+          (badgeStr.includes('"LIVE"') || badgeStr.includes('BADGE_STYLE_TYPE_LIVE_NOW')) &&
+          !badgeStr.includes('"UPCOMING"');
+        if (isLive) {
+          seen.add(id);
+          const titleObj = vr.title as { runs?: Array<{ text?: string }> } | undefined;
+          const ownerObj = vr.ownerText as { runs?: Array<{ text?: string }> } | undefined;
+          const title =
+            titleObj?.runs
+              ?.map((r) => r.text ?? '')
+              .join('')
+              .trim() || 'Live Webcam';
+          const channel =
+            ownerObj?.runs
+              ?.map((r) => r.text ?? '')
+              .join('')
+              .trim() || 'Live Cam';
+          out.push({ videoId: id, title, channel });
+        }
+      }
+      return;
+    }
+    for (const v of Object.values(obj)) walk(v);
+  };
+
+  walk(root);
+  return out;
+}
+
+const MAJOR_CITY_QUERIES: Record<string, string[]> = {
+  thailand: ['Bangkok live webcam', 'Phuket Pattaya Samui Chiang Mai live cam'],
+  japan: ['Tokyo Shibuya Shinjuku live webcam', 'Osaka Kyoto Fuji live webcam'],
+  'united states': ['New York Times Square live webcam', 'Miami Los Angeles live webcam'],
+  usa: ['New York Times Square live webcam', 'Miami Los Angeles live webcam'],
+  'united kingdom': ['London live webcam', 'Edinburgh UK live webcam'],
+  uk: ['London live webcam', 'Edinburgh UK live webcam'],
+  france: ['Paris Eiffel Tower live webcam', 'Nice Marseille France live webcam'],
+  germany: ['Berlin Munich live webcam', 'Hamburg Frankfurt live webcam'],
+  italy: ['Venice Rome live webcam', 'Milan Naples Italy live webcam'],
+  iceland: ['Reykjavik Iceland live webcam', 'Iceland aurora volcano live cam'],
+  singapore: ['Singapore Marina Bay live webcam', 'Singapore live camera'],
+  'south korea': ['Seoul live webcam', 'Busan Korea live webcam'],
+  australia: ['Sydney Harbour live webcam', 'Melbourne Gold Coast live webcam'],
+};
+
+const CAM_KEEP_RE = /cam|webcam|live|beach|street|river|city|harbour|harbor|skyline|view|road|square|bay|bridge|station|airport|walk|4k|hd|soi|sukhumvit|samui|phuket|bangkok|pattaya|phangan|chiang/i;
+const CAM_SPAM_RE = /news\s*anchor|podcast|talk\s*show|forex|crypto|trading|bitcoin|gaming|valorant|minecraft|fortnite|lofi\s*hip\s*hop\s*radio|asmr|prayer|sermon/i;
+
 interface WebcamSourceSpec {
   handle: string;
   source: string;
@@ -244,6 +328,7 @@ function channelBaseUrl(channelOrHandle: string): string {
 export class YouTubeLiveClient {
   private cache = new TtlCache<LiveLookup>(LIVE_TTL_MS, 50);
   private camsCache = new TtlCache<LiveCamera[]>(WEBCAM_CATALOG_TTL_MS, 4);
+  private countryCamsCache = new TtlCache<LiveCamera[]>(WEBCAM_CATALOG_TTL_MS, 40);
 
   async live(channelOrHandle: string): Promise<{ data: LiveLookup; ageMs: number }> {
     if (!/^(@[A-Za-z0-9._-]{2,40}|[A-Za-z0-9_-]{10,40})$/.test(channelOrHandle)) {
@@ -360,5 +445,110 @@ export class YouTubeLiveClient {
 
   lastGoodWebcams(): { data: LiveCamera[]; ageMs: number } | undefined {
     return this.camsCache.lastGood('yt:live-webcams');
+  }
+
+  /**
+   * Resolve live 24/7 city/beach/street webcams for any country (e.g. Thailand:
+   * Bangkok, Koh Samui, Koh Phangan, Phuket, Pattaya, Chiang Mai; or major cities
+   * in whichever country the observer is currently viewing).
+   */
+  async countryWebcams(country: string, city?: string): Promise<LiveCamera[]> {
+    const cleanCountry = country.trim() || 'Thailand';
+    const cleanCity = city?.trim() ?? '';
+    const key = `yt:country:${cleanCountry.toLowerCase()}:${cleanCity.toLowerCase()}`;
+
+    const res = await this.countryCamsCache.get(key, async () => {
+      const preset = MAJOR_CITY_QUERIES[cleanCountry.toLowerCase()];
+      const queries = preset
+        ? preset
+        : [
+            cleanCity ? `${cleanCity} ${cleanCountry} live webcam` : `${cleanCountry} live webcam`,
+            `${cleanCountry} city live camera`,
+          ];
+
+      const results = await Promise.allSettled(
+        queries.map(async (q) => {
+          const url =
+            `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}&sp=EgJAAQ%253D%253D`;
+          const ac = new AbortController();
+          const timer = setTimeout(() => ac.abort(), 8000);
+          try {
+            const r = await fetch(url, {
+              headers: {
+                'User-Agent': UA,
+                'Accept-Language': 'en-US,en;q=0.9',
+                Cookie: 'CONSENT=YES+1',
+              },
+              signal: ac.signal,
+            });
+            if (!r.ok) return [] as SearchLiveResult[];
+            return extractLiveSearchResults(await r.text());
+          } finally {
+            clearTimeout(timer);
+          }
+        }),
+      );
+
+      const seen = new Set<string>();
+      const out: LiveCamera[] = [];
+      for (const r of results) {
+        if (r.status !== 'fulfilled') continue;
+        for (const item of r.value) {
+          if (seen.has(item.videoId)) continue;
+          if (CAM_SPAM_RE.test(item.title)) continue;
+          if (!CAM_KEEP_RE.test(item.title) && !CAM_KEEP_RE.test(item.channel)) continue;
+          seen.add(item.videoId);
+          out.push({
+            id: `yt-${item.videoId}`,
+            videoId: item.videoId,
+            title: item.title,
+            source: item.channel,
+            region: cleanCountry,
+            category: 'local',
+            thumbnailUrl: `https://i.ytimg.com/vi/${item.videoId}/mqdefault.jpg`,
+            watchUrl: `https://www.youtube.com/watch?v=${item.videoId}`,
+          });
+          if (out.length >= 10) break;
+        }
+        if (out.length >= 10) break;
+      }
+      return out;
+    });
+
+    return res.data;
+  }
+
+  /** Combined feed: country-specific major city live cams first, followed by global 24/7 cams. */
+  async liveWebcamFeed(country = 'Thailand', city?: string): Promise<{ data: LiveWebcamFeed; ageMs: number }> {
+    const cleanCountry = country.trim() || 'Thailand';
+    const [localRes, globalRes] = await Promise.allSettled([
+      this.countryWebcams(cleanCountry, city),
+      this.liveWebcams(),
+    ]);
+
+    const localCams = localRes.status === 'fulfilled' ? localRes.value : [];
+    const globalCams = globalRes.status === 'fulfilled' ? globalRes.value.data : [];
+    const ageMs = globalRes.status === 'fulfilled' ? globalRes.value.ageMs : 0;
+
+    const seen = new Set<string>();
+    const merged: LiveCamera[] = [];
+    for (const c of [...localCams, ...globalCams]) {
+      if (seen.has(c.videoId)) continue;
+      seen.add(c.videoId);
+      merged.push(c);
+    }
+
+    if (merged.length === 0) {
+      throw new UpstreamError('no live webcams resolved');
+    }
+
+    return {
+      data: {
+        country: cleanCountry,
+        cameras: merged,
+        fetchedAt: new Date().toISOString(),
+      },
+      ageMs,
+    };
   }
 }

@@ -10,7 +10,7 @@ import type {
   ApiResult,
   EarthHazards,
   Forecast,
-  LiveCamera,
+  LiveWebcamFeed,
   RadarMeta,
   ResolvedLocation,
   SystemStatus,
@@ -227,17 +227,28 @@ export function registerStubRoutes(app: FastifyInstance, deps: EarthDeps): void 
     },
   );
 
-  app.get('/api/webcams/live', async (_req, reply) => {
-    try {
-      const { data, ageMs } = await deps.youtube.liveWebcams();
-      return ok<LiveCamera[]>(data, 'LIVE', ageMs);
-    } catch (e) {
-      const cached = deps.youtube.lastGoodWebcams();
-      if (cached) return ok<LiveCamera[]>(cached.data, 'SNAPSHOT', cached.ageMs);
-      app.log.warn({ err: e }, 'live webcams resolution failed, no cache');
-      return reply.code(502).send(err('live webcams unavailable', 'WEBCAMS_DOWN'));
-    }
-  });
+  app.get<{ Querystring: { country?: string; city?: string } }>(
+    '/api/webcams/live',
+    async (req, reply) => {
+      const country = (req.query.country ?? 'Thailand').trim().slice(0, 60) || 'Thailand';
+      const city = req.query.city?.trim().slice(0, 60);
+      try {
+        const { data, ageMs } = await deps.youtube.liveWebcamFeed(country, city);
+        return ok<LiveWebcamFeed>(data, 'LIVE', ageMs);
+      } catch (e) {
+        const cached = deps.youtube.lastGoodWebcams();
+        if (cached) {
+          return ok<LiveWebcamFeed>(
+            { country, cameras: cached.data, fetchedAt: new Date().toISOString() },
+            'SNAPSHOT',
+            cached.ageMs,
+          );
+        }
+        app.log.warn({ err: e }, 'live webcams resolution failed, no cache');
+        return reply.code(502).send(err('live webcams unavailable', 'WEBCAMS_DOWN'));
+      }
+    },
+  );
 
   app.get('/api/radar/meta', async (_req, reply) => {
     try {
