@@ -21,20 +21,41 @@ describe('Bounded TtlCache LRU eviction', () => {
 });
 
 describe('YouTube live detector', () => {
-  it('rejects scheduled upcoming premieres even when canonical watch URL exists', () => {
-    const html = `
-      <link rel="canonical" href="https://www.youtube.com/watch?v=ABCDEFGHIJK">
-      <script>{"isUpcoming":true,"isLive":true,"videoId":"ABCDEFGHIJK"}</script>
-    `;
-    expect(extractActiveLiveVideoId(html)).toBeNull();
+  it('rejects scheduled upcoming premieres, offline streams, and wrong-channel sidebar videos', () => {
+    const offline = `<script>var ytInitialPlayerResponse = ${JSON.stringify({
+      playabilityStatus: { status: 'LIVE_STREAM_OFFLINE', playableInEmbed: true },
+      videoDetails: { videoId: 'OFFLINE1234', title: 'Future Event', isLive: false, channelId: 'UCIBaDdAbGlFDeS33shmlD0A' },
+    })};</script>`;
+    expect(extractActiveLiveVideoId(offline, 'UCIBaDdAbGlFDeS33shmlD0A')).toBeNull();
+
+    const upcoming = `<script>var ytInitialPlayerResponse = ${JSON.stringify({
+      playabilityStatus: { status: 'OK', playableInEmbed: true },
+      videoDetails: { videoId: 'UPCOMING123', title: 'Scheduled', isLive: true, isUpcoming: true, channelId: 'UCtI0Hodo5o5dUb67FeUjDeA' },
+    })};</script>`;
+    expect(extractActiveLiveVideoId(upcoming, 'UCtI0Hodo5o5dUb67FeUjDeA')).toBeNull();
+
+    const wrongChannel = `<script>var ytInitialPlayerResponse = ${JSON.stringify({
+      playabilityStatus: { status: 'OK', playableInEmbed: true },
+      videoDetails: { videoId: 'RANDOM12345', title: 'Random Sidebar', isLive: true, channelId: 'UC_OTHER_CHANNEL' },
+    })};</script>`;
+    expect(extractActiveLiveVideoId(wrongChannel, 'UCtI0Hodo5o5dUb67FeUjDeA')).toBeNull();
+
+    const channelHomeWithRandomVideoId = `<script>{"isLive":true,"videoId":"RANDOM12345"}</script>`;
+    expect(extractActiveLiveVideoId(channelHomeWithRandomVideoId, 'UCtI0Hodo5o5dUb67FeUjDeA')).toBeNull();
   });
 
-  it('extracts videoId when actively live', () => {
-    const html = `
-      <link rel="canonical" href="https://www.youtube.com/watch?v=LIVEVIDEO12">
-      <script>{"isLiveNow":true,"videoId":"LIVEVIDEO12"}</script>
-    `;
-    expect(extractActiveLiveVideoId(html)).toBe('LIVEVIDEO12');
+  it('extracts videoId when ytInitialPlayerResponse confirms actively live and embeddable', () => {
+    const html = `<script>var ytInitialPlayerResponse = ${JSON.stringify({
+      playabilityStatus: { status: 'OK', playableInEmbed: true },
+      videoDetails: {
+        videoId: 'LIVEVIDEO12',
+        title: 'Live HD Views from ISS',
+        isLive: true,
+        isUpcoming: false,
+        channelId: 'UCLA_DiR1FfKNvjuUpBHmylQ',
+      },
+    })};</script>`;
+    expect(extractActiveLiveVideoId(html, 'UCLA_DiR1FfKNvjuUpBHmylQ')).toBe('LIVEVIDEO12');
   });
 
   it('extracts multiple active streams from /streams lockupViewModel JSON and skips upcoming', () => {

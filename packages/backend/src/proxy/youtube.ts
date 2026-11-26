@@ -1,12 +1,9 @@
 /**
  * YouTube live-stream & 24/7 global webcam resolver.
  *
- * Supports:
- *   1. Single-channel `/channel/<CID>/live` detection (for LiveStreams tabs)
- *   2. Multi-stream `/<@handle>/streams` extraction parsing YouTube's modern
- *      `lockupViewModel` + legacy `videoRenderer` JSON trees so 24/7 multi-cam
- *      networks (EarthCam, SkylineWebcams, TBS Tokyo, Weathernews Aurora, NASA,
- *      NSF, LabPadre) always resolve to actively-live videoIds with zero API key.
+ * Strictly verifies that a broadcast is ACTIVELY live and embeddable before
+ * returning a videoId — never falls back to arbitrary `videoId` regex matches
+ * on non-live channel home pages (which previously played random/offline videos).
  */
 
 import type { LiveCamCategory, LiveCamera } from '@horizon/shared';
@@ -16,49 +13,91 @@ import { UpstreamError } from './http.js';
 const LIVE_TTL_MS = 60_000;
 const WEBCAM_CATALOG_TTL_MS = 10 * 60_000;
 
-export interface LiveLookup {
-  /** YouTube video id of the current live broadcast, or null if the channel is not live. */
-  videoId: string | null;
-  /** Convenience boolean for the route's JSON payload. */
-  isLive: boolean;
-}
-
 export interface ExtractedStream {
   videoId: string;
   title: string;
+}
+
+export interface LiveLookup {
+  /** YouTube video id of the primary active live broadcast, or null if offline. */
+  videoId: string | null;
+  /** Title of the active live broadcast, if live. */
+  title?: string;
+  /** Convenience boolean for the route's JSON payload. */
+  isLive: boolean;
+  /** All currently active live streams on this channel (for multi-cam channels like NSF/LabPadre/NASA). */
+  streams?: ExtractedStream[];
 }
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
   '(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
-export function extractActiveLiveVideoId(html: string, finalUrl = ''): string | null {
-  const isUpcoming = /"isUpcoming"\s*:\s*true/.test(html);
-  const activelyLive =
-    /"isLiveNow"\s*:\s*true/.test(html) ||
-    (/"isLive"\s*:\s*true/.test(html) && !isUpcoming);
-
-  if (!activelyLive) return null;
-
-  const idFromUrl = finalUrl.match(/[?&]v=([\w-]{11})/);
-  if (idFromUrl) return idFromUrl[1]!;
-
-  const canonical = html.match(
-    /<link\s+rel="canonical"\s+href="https?:\/\/www\.youtube\.com\/watch\?v=([\w-]{11})/i,
-  );
-  if (canonical) return canonical[1]!;
-
-  const og = html.match(
-    /<meta\s+property="og:url"\s+content="https?:\/\/www\.youtube\.com\/watch\?v=([\w-]{11})/i,
-  );
-  if (og) return og[1]!;
-
-  const idMatch = html.match(/"videoId"\s*:\s*"([\w-]{11})"/);
-  return idMatch ? idMatch[1]! : null;
+interface PlayerResponseShape {
+  playabilityStatus?: {
+    status?: string;
+    playableInEmbed?: boolean;
+  };
+  videoDetails?: {
+    videoId?: string;
+    title?: string;
+    channelId?: string;
+    isLive?: boolean;
+    isUpcoming?: boolean;
+  };
 }
 
 /**
- * Extract all actively live streams from a YouTube `/@handle/streams` HTML page.
+ * Strictly parse `ytInitialPlayerResponse` from a `/live` page.
+ * Returns `{ videoId, title }` ONLY when the video is actively live, playable,
+ * embeddable, not an upcoming premiere, and (if a channelId is provided) belongs
+ * to that exact channel.
+ */
+export function extractActiveLiveStream(
+  html: string,
+  expectedChannelId?: string,
+): ExtractedStream | null {
+  const m = html.match(/var ytInitialPlayerResponse = (\{[\s\S]*?\});/);
+  if (!m?.[1]) return null;
+  let parsed: PlayerResponseShape;
+  try {
+    parsed = JSON.parse(m[1]) as PlayerResponseShape;
+  } catch {
+    return null;
+  }
+
+  const ps = parsed.playabilityStatus;
+  const vd = parsed.videoDetails;
+  if (!ps || !vd) return null;
+  if (ps.status !== 'OK') return null;
+  if (ps.playableInEmbed === false) return null;
+  if (vd.isLive !== true || vd.isUpcoming === true) return null;
+  if (typeof vd.videoId !== 'string' || !/^[\w-]{11}$/.test(vd.videoId)) return null;
+  if (
+    expectedChannelId &&
+    expectedChannelId.startsWith('UC') &&
+    vd.channelId &&
+    vd.channelId !== expectedChannelId
+  ) {
+    return null;
+  }
+
+  return {
+    videoId: vd.videoId,
+    title: typeof vd.title === 'string' && vd.title.trim().length > 0 ? vd.title.trim() : 'Live Broadcast',
+  };
+}
+
+/** Convenience wrapper returning only the verified live videoId (or null). */
+export function extractActiveLiveVideoId(
+  html: string,
+  expectedChannelId?: string,
+): string | null {
+  return extractActiveLiveStream(html, expectedChannelId)?.videoId ?? null;
+}
+
+/**
+ * Extract all actively live streams from a YouTube `/<channel>/streams` HTML page.
  * Handles both modern `lockupViewModel` and legacy `videoRenderer` schemas.
  */
 export function extractLiveStreamsFromPage(html: string): ExtractedStream[] {
@@ -137,7 +176,6 @@ interface WebcamSourceSpec {
   region: string;
   category: LiveCamCategory;
   maxItems: number;
-  /** Optional regex to keep only actual webcam/live-view streams (skip studio news desks). */
   includePattern?: RegExp;
   excludePattern?: RegExp;
 }
@@ -196,49 +234,74 @@ const LIVE_CAM_SOURCES: readonly WebcamSourceSpec[] = [
   },
 ];
 
+function channelBaseUrl(channelOrHandle: string): string {
+  if (channelOrHandle.startsWith('@')) {
+    return `https://www.youtube.com/${channelOrHandle}`;
+  }
+  return `https://www.youtube.com/channel/${channelOrHandle}`;
+}
+
 export class YouTubeLiveClient {
   private cache = new TtlCache<LiveLookup>(LIVE_TTL_MS, 50);
   private camsCache = new TtlCache<LiveCamera[]>(WEBCAM_CATALOG_TTL_MS, 4);
 
-  async live(channelId: string): Promise<{ data: LiveLookup; ageMs: number }> {
-    if (!/^[A-Za-z0-9_-]{10,40}$/.test(channelId)) {
-      throw new UpstreamError('invalid YouTube channel id', 400);
+  async live(channelOrHandle: string): Promise<{ data: LiveLookup; ageMs: number }> {
+    if (!/^(@[A-Za-z0-9._-]{2,40}|[A-Za-z0-9_-]{10,40})$/.test(channelOrHandle)) {
+      throw new UpstreamError('invalid YouTube channel id or handle', 400);
     }
-    return this.cache.get(`yt:${channelId}`, async () => {
-      const url = `https://www.youtube.com/channel/${channelId}/live`;
-      const ac = new AbortController();
-      const timer = setTimeout(() => ac.abort(), 7000);
-      try {
-        const res = await fetch(url, {
-          headers: {
-            'User-Agent': UA,
-            'Accept-Language': 'en-US,en;q=0.9',
-            Cookie: 'CONSENT=YES+1',
-          },
-          redirect: 'follow',
-          signal: ac.signal,
-        });
-        if (!res.ok) {
-          throw new UpstreamError(`youtube ${res.status}`, res.status, url);
-        }
-        const finalUrl = res.url;
-        const html = await res.text();
-        const videoId = extractActiveLiveVideoId(html, finalUrl);
-        return { videoId, isLive: !!videoId };
-      } finally {
-        clearTimeout(timer);
+    return this.cache.get(`yt:${channelOrHandle}`, async () => {
+      const base = channelBaseUrl(channelOrHandle);
+      const headers = {
+        'User-Agent': UA,
+        'Accept-Language': 'en-US,en;q=0.9',
+        Cookie: 'CONSENT=YES+1',
+      };
+
+      const [liveRes, streamsRes] = await Promise.allSettled([
+        fetch(`${base}/live`, { headers, redirect: 'follow', signal: AbortSignal.timeout(7000) }),
+        fetch(`${base}/streams`, { headers, redirect: 'follow', signal: AbortSignal.timeout(7000) }),
+      ]);
+
+      let primary: ExtractedStream | null = null;
+      if (liveRes.status === 'fulfilled' && liveRes.value.ok) {
+        const html = await liveRes.value.text();
+        primary = extractActiveLiveStream(html, channelOrHandle);
       }
+
+      let streams: ExtractedStream[] = [];
+      if (streamsRes.status === 'fulfilled' && streamsRes.value.ok) {
+        const html = await streamsRes.value.text();
+        streams = extractLiveStreamsFromPage(html).slice(0, 6);
+      }
+
+      // Merge primary + streams deduplicated so multi-stream channels expose all active feeds.
+      const merged: ExtractedStream[] = [];
+      const seen = new Set<string>();
+      if (primary) {
+        merged.push(primary);
+        seen.add(primary.videoId);
+      }
+      for (const s of streams) {
+        if (!seen.has(s.videoId)) {
+          merged.push(s);
+          seen.add(s.videoId);
+        }
+      }
+
+      const chosen = merged[0] ?? null;
+      return {
+        videoId: chosen?.videoId ?? null,
+        ...(chosen?.title !== undefined && { title: chosen.title }),
+        isLive: chosen !== null,
+        ...(merged.length > 0 && { streams: merged }),
+      };
     });
   }
 
-  lastGood(channelId: string): { data: LiveLookup; ageMs: number } | undefined {
-    return this.cache.lastGood(`yt:${channelId}`);
+  lastGood(channelOrHandle: string): { data: LiveLookup; ageMs: number } | undefined {
+    return this.cache.lastGood(`yt:${channelOrHandle}`);
   }
 
-  /**
-   * Resolve actively-live 24/7 global city, Tokyo, Aurora, and Space cameras
-   * dynamically from YouTube's `/streams` pages. Never returns dead/stale IDs.
-   */
   async liveWebcams(): Promise<{ data: LiveCamera[]; ageMs: number }> {
     return this.camsCache.get('yt:live-webcams', async () => {
       const results = await Promise.allSettled(
