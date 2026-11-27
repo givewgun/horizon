@@ -98,7 +98,7 @@ export function LiveStreams(): JSX.Element {
   const badgeStatus: FeedStatus = data?.isLive && currentStream ? 'LIVE' : 'SNAPSHOT';
 
   return (
-    <section className="rounded-xl border border-mission-edge bg-mission-panel/70 p-4 shadow-lg">
+    <section className="hud-panel rounded-xl p-4">
       <header className="mb-3 flex items-center justify-between gap-2">
         <h2 className="font-mono text-xs font-semibold uppercase tracking-widest text-slate-100">
           Live Downlink · Verified Streams

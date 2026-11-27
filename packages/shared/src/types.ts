@@ -529,6 +529,83 @@ export interface StarlinkSwarm {
   fetchedAt: string;
 }
 
+// ---------- NASA Deep Space Network (DSN Now) ----------
+export type DsnComplexId = 'gdscc' | 'mdscc' | 'cdscc';
+
+export interface DsnSignal {
+  direction: 'down' | 'up';
+  active: boolean;
+  signalType: string;
+  dataRateBps?: number;
+  frequencyHz?: number;
+  powerDbm?: number;
+  band?: string;
+  spacecraft: string;
+}
+
+export interface DsnTarget {
+  id: string;
+  code: string;
+  name: string;
+  /** Round-trip light time in seconds */
+  rtltSec?: number;
+  /** Downlink range in kilometers */
+  downlegRangeKm?: number;
+  /** Uplink range in kilometers */
+  uplegRangeKm?: number;
+}
+
+export interface DsnDish {
+  name: string;
+  complex: DsnComplexId;
+  azimuthDeg: number;
+  elevationDeg: number;
+  windSpeedKph?: number;
+  isMspa: boolean;
+  isArray: boolean;
+  isDdors: boolean;
+  activity?: string;
+  targets: DsnTarget[];
+  signals: DsnSignal[];
+}
+
+export interface DsnStation {
+  id: DsnComplexId;
+  name: string;
+  friendlyName: string;
+  location: string;
+  lat: number;
+  lon: number;
+  timeUtcMs: number;
+  dishes: DsnDish[];
+}
+
+export interface DsnSnapshot {
+  stations: DsnStation[];
+  activeLinks: number;
+  activeSpacecraft: string[];
+  timestampMs: number;
+  fetchedAt: string;
+}
+
+// ---------- NOAA SWPC OVATION Live Aurora Oval ----------
+export interface AuroraPoint {
+  lat: number;
+  lon: number;
+  /** Aurora viewing probability 0..100 */
+  probability: number;
+}
+
+export interface AuroraOvalSnapshot {
+  observationTime: string;
+  forecastTime: string;
+  maxProbability: number;
+  points: AuroraPoint[];
+  fetchedAt: string;
+}
+
+export type SdoChannel = 'aia171' | 'aia304' | 'aia193' | 'hmi';
+
 // ---------- System Status ----------
 export interface SystemStatus {
   ok: boolean;

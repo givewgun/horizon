@@ -291,7 +291,7 @@ export function LocalForecast(): JSX.Element {
   const weekSpan = Math.max(1, weekBounds.max - weekBounds.min);
 
   return (
-    <section className="flex flex-col gap-3 rounded-xl border border-mission-edge bg-mission-panel/70 p-3.5 shadow-lg sm:p-4">
+    <section className="hud-panel flex flex-col gap-3 rounded-xl p-3.5 sm:p-4">
       <header className="flex items-center justify-between gap-2">
         <h2 className="truncate font-mono text-xs font-semibold uppercase tracking-widest text-slate-100">
           Atmosphere &amp; Air · {placeLabel}

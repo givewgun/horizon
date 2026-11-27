@@ -449,9 +449,13 @@ export class SpaceXClient {
         }
       }
 
-      // Guard against cache poisoning: never cache an empty manifest when launches failed.
+      // Guard against cache poisoning: never cache an empty manifest when launches failed,
+      // and don't silently cache empty `recent` if `spacexPrevious` failed (causes 0/— KPIs).
       if (upcoming.length === 0 && recent.length === 0) {
         throw new Error('spacex: launch manifest feeds unavailable');
+      }
+      if (prevRes.status === 'rejected' && recent.length === 0 && starshipRaw?.previous?.launches?.length) {
+        recent.push(...starshipRaw.previous.launches.map(normalizeLaunch));
       }
 
       const boosters = buildBoosterFleet(upcoming, recent);

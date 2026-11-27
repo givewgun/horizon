@@ -1,14 +1,14 @@
 /**
- * Space-weather command panel (NOAA SWPC).
- * Surfaces live Kp gauge, NOAA R/S/G space-weather scales, 3-day Kp forecast,
- * RTSW solar wind (speed, density, IMF Bz & Bt), GOES X-ray flare class,
- * F10.7 cm solar radio flux, aurora visibility for observer/pin latitude, and
- * live NOAA SWPC alerts/watches/warnings.
+ * Space-weather command panel (NOAA SWPC + Live NASA SDO Extreme-UV Solar Disk).
+ * Surfaces live NASA SDO solar imagery (AIA 171Å / 304Å / 193Å / HMI sunspots),
+ * NOAA R/S/G space-weather scales, Kp gauge, 3-day Kp forecast, RTSW solar wind
+ * (speed, density, IMF Bz & Bt), GOES X-ray flare class, F10.7 cm radio flux,
+ * aurora visibility for observer/pin latitude, and live SWPC advisories.
  */
 
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import type { ApiOk, KpReading, SpaceWeather } from '@horizon/shared';
+import type { ApiOk, KpReading, SdoChannel, SpaceWeather } from '@horizon/shared';
 import { apiGetWithStatus } from '../../lib/api.js';
 import { useLocation } from '../../context/LocationContext.js';
 import { useGlobeStore } from '../../lib/globeStore.js';
@@ -16,6 +16,18 @@ import { StatusBadge } from '../../components/common/StatusBadge.js';
 import { Skeleton } from '../../components/common/Skeleton.js';
 import { FeedFallback } from '../../components/common/FeedFallback.js';
 import { formatShortUtcAndBangkok, formatUtcAndBangkok } from '../../lib/time.js';
+
+const SDO_CHANNELS: ReadonlyArray<{
+  id: SdoChannel;
+  label: string;
+  desc: string;
+  ring: string;
+}> = [
+  { id: 'aia171', label: '171Å', desc: 'Golden Corona · 600,000 K', ring: 'border-amber-400/60 text-amber-300 bg-amber-500/15' },
+  { id: 'aia304', label: '304Å', desc: 'Chromosphere Flares · 50,000 K', ring: 'border-orange-500/70 text-orange-300 bg-orange-500/15' },
+  { id: 'aia193', label: '193Å', desc: 'Coronal Holes · 1.2M K', ring: 'border-yellow-400/60 text-yellow-300 bg-yellow-500/15' },
+  { id: 'hmi', label: 'HMI', desc: 'Visible Sunspots Continuum', ring: 'border-sky-400/60 text-sky-300 bg-sky-500/15' },
+];
 
 function kpTextColor(kp: number): string {
   if (kp < 4) return 'text-mission-live';
@@ -115,6 +127,8 @@ export function SpaceWeatherPanel(): JSX.Element {
   const { location } = useLocation();
   const pin = useGlobeStore((s) => s.pin);
   const effectiveLat = pin?.lat ?? location.lat;
+  const [sdoChannel, setSdoChannel] = useState<SdoChannel>('aia171');
+  const [sdoFailed, setSdoFailed] = useState(false);
 
   const { data: result, isLoading, isError, refetch } = useQuery<ApiOk<SpaceWeather>>({
     queryKey: ['spaceweather', Math.round(effectiveLat)],
@@ -128,6 +142,7 @@ export function SpaceWeatherPanel(): JSX.Element {
   });
 
   const data = result?.data;
+  const activeChannel = SDO_CHANNELS.find((c) => c.id === sdoChannel) ?? SDO_CHANNELS[0]!;
 
   const latitudeNote = useMemo(() => {
     const absLat = Math.abs(effectiveLat);
@@ -137,13 +152,65 @@ export function SpaceWeatherPanel(): JSX.Element {
   }, [effectiveLat]);
 
   return (
-    <section className="rounded-lg border border-mission-edge bg-mission-panel/60 p-4">
+    <section className="hud-panel rounded-xl p-4">
       <header className="mb-3 flex items-center justify-between gap-2">
-        <h2 className="font-mono text-xs uppercase tracking-widest text-slate-200">
-          Space weather · NOAA SWPC
+        <h2 className="font-mono text-xs font-semibold uppercase tracking-widest text-slate-200">
+          Solar Observatory &amp; Space Weather
         </h2>
         <StatusBadge status={result?.status ?? 'LIVE'} ageMs={result?.ageMs} />
       </header>
+
+      {/* Live NASA SDO Extreme-UV Solar Disk */}
+      <div className="mb-3 flex items-center gap-3 rounded-lg border border-amber-500/25 bg-black/70 p-2.5">
+        <div className="relative h-24 w-24 shrink-0 overflow-hidden rounded-full border border-amber-400/30 bg-black shadow-[0_0_24px_rgba(245,158,11,0.28)]">
+          {!sdoFailed ? (
+            <img
+              key={sdoChannel}
+              src={`/api/solar/sdo/${sdoChannel}`}
+              alt={`NASA SDO Sun in ${activeChannel.label}`}
+              onError={() => setSdoFailed(true)}
+              className="h-full w-full scale-105 object-cover"
+            />
+          ) : (
+            <div className="flex h-full w-full items-center justify-center font-mono text-[9px] text-slate-500">
+              SDO offline
+            </div>
+          )}
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-1">
+            <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-amber-300">
+              NASA SDO · Live Sun
+            </span>
+            <span className="rounded border border-mission-edge px-1.5 py-0.5 font-mono text-[8px] uppercase text-slate-400">
+              SNAPSHOT · 15m
+            </span>
+          </div>
+          <div className="mt-0.5 truncate font-mono text-[10px] text-slate-400">
+            {activeChannel.desc}
+          </div>
+          <div className="mt-2 flex flex-wrap gap-1 font-mono text-[9px]">
+            {SDO_CHANNELS.map((ch) => (
+              <button
+                key={ch.id}
+                type="button"
+                onClick={() => {
+                  setSdoFailed(false);
+                  setSdoChannel(ch.id);
+                }}
+                aria-pressed={sdoChannel === ch.id}
+                className={`rounded border px-1.5 py-0.5 transition-colors ${
+                  sdoChannel === ch.id
+                    ? ch.ring
+                    : 'border-mission-edge text-slate-400 hover:border-slate-500'
+                }`}
+              >
+                {ch.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
 
       {isLoading ? (
         <Skeleton rows={4} />
@@ -222,15 +289,17 @@ export function SpaceWeatherPanel(): JSX.Element {
                 hint={data.f107Flux >= 150 ? 'high solar activity' : 'moderate/quiet'}
               />
             ) : null}
-            <Metric
-              label="aurora chance"
-              value={`${((data.auroraLikelihood ?? 0) * 100).toFixed(0)}%`}
-              hint={`lat ${effectiveLat.toFixed(1)}°${pin ? ' (pin)' : ''}`}
-            />
-          </div>
-
-          <div className="rounded border border-mission-edge bg-mission-bg/40 p-2 text-[11px] text-slate-300">
-            {latitudeNote}
+            <div className="col-span-2 rounded border border-mission-edge bg-mission-bg/40 p-2">
+              <div className="flex items-center justify-between gap-2 font-mono">
+                <span className="text-[10px] uppercase tracking-wider text-slate-400">
+                  aurora chance · lat {effectiveLat.toFixed(1)}°{pin ? ' (pin)' : ''}
+                </span>
+                <span className="text-base font-semibold text-mission-live">
+                  {((data.auroraLikelihood ?? 0) * 100).toFixed(0)}%
+                </span>
+              </div>
+              <div className="mt-1 text-[11px] text-slate-400">{latitudeNote}</div>
+            </div>
           </div>
 
           {data.alerts && data.alerts.length > 0 ? (

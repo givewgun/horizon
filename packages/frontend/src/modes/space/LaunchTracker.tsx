@@ -315,7 +315,7 @@ export function LaunchTracker(): JSX.Element {
   );
 
   return (
-    <section className="flex h-full flex-col rounded-lg border border-mission-edge bg-mission-panel/60 p-4">
+    <section className="hud-panel flex h-full flex-col rounded-xl p-4">
       <header className="mb-3 flex items-center justify-between">
         <h2 className="font-mono text-xs uppercase tracking-widest text-slate-200">
           Launch tracker

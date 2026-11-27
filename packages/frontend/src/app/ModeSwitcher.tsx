@@ -1,4 +1,5 @@
 import { useMode, type AppMode } from '../lib/modeStore.js';
+import { useGlobeStore } from '../lib/globeStore.js';
 
 interface ModeDef {
   id: AppMode;
@@ -12,7 +13,7 @@ const MODES: ModeDef[] = [
   {
     id: 'SPACE',
     label: 'SPACE',
-    hint: '3D orbits · launches · sky',
+    hint: '3D planet · DSN · sun · sky',
     keyHint: '1',
     icon: (
       <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8">
@@ -24,7 +25,7 @@ const MODES: ModeDef[] = [
   {
     id: 'EARTH',
     label: 'EARTH',
-    hint: 'radar · air · cams · quakes',
+    hint: 'radar · air · plates · cams',
     keyHint: '2',
     icon: (
       <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8">
@@ -36,7 +37,7 @@ const MODES: ModeDef[] = [
   {
     id: 'SPACEX',
     label: 'SPACEX',
-    hint: 'starship · fleet · pads',
+    hint: 'starship · theater · pads',
     keyHint: '3',
     icon: (
       <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8">
@@ -48,16 +49,21 @@ const MODES: ModeDef[] = [
   },
 ];
 
-export function ModeSwitcher(): JSX.Element {
+export function ModeSwitcher({ onOpenPalette }: { onOpenPalette?: () => void }): JSX.Element {
   const { mode, setMode } = useMode();
+  const setSelectedSat = useGlobeStore((s) => s.setSelectedSat);
+  const setCameraMode = useGlobeStore((s) => s.setCameraMode);
+  const toggleTheaterMode = useGlobeStore((s) => s.toggleTheaterMode);
+  const setLaunchTheaterOpen = useGlobeStore((s) => s.setLaunchTheaterOpen);
+
   return (
     <>
       {/* Desktop sticky left command rail */}
       <nav
         aria-label="application mode"
-        className="hidden md:sticky md:top-[82px] md:flex md:h-[calc(100vh-82px)] md:w-48 md:shrink-0 md:flex-col md:gap-2 md:border-r md:border-mission-edge/80 md:bg-mission-panel/40 md:p-3"
+        className="hidden md:sticky md:top-[82px] md:flex md:h-[calc(100vh-82px)] md:w-52 md:shrink-0 md:flex-col md:gap-2 md:border-r md:border-mission-edge/80 md:bg-mission-panel/45 md:p-3 md:backdrop-blur"
       >
-        <div className="px-1 font-mono text-[9px] uppercase tracking-[0.2em] text-slate-500">
+        <div className="px-1 font-mono text-[9px] uppercase tracking-[0.22em] text-slate-500">
           command deck
         </div>
         {MODES.map((m) => {
@@ -72,8 +78,8 @@ export function ModeSwitcher(): JSX.Element {
               className={`group relative rounded-lg border px-3 py-2.5 text-left font-mono text-xs uppercase tracking-widest transition-all ${
                 active
                   ? isSpaceX
-                    ? 'border-orange-400/70 bg-orange-500/15 text-orange-300 shadow-[0_0_18px_rgba(251,146,60,0.16)]'
-                    : 'border-mission-accent/70 bg-mission-accent/15 text-mission-accent shadow-[0_0_18px_rgba(56,189,248,0.15)]'
+                    ? 'border-orange-400/70 bg-orange-500/15 text-orange-300 shadow-[0_0_20px_rgba(251,146,60,0.18)]'
+                    : 'border-mission-accent/70 bg-mission-accent/15 text-mission-accent shadow-[0_0_20px_rgba(56,189,248,0.18)]'
                   : 'border-mission-edge/70 bg-mission-bg/40 text-slate-300 hover:border-slate-600 hover:bg-mission-edge/40'
               }`}
             >
@@ -92,6 +98,56 @@ export function ModeSwitcher(): JSX.Element {
             </button>
           );
         })}
+
+        {/* Quick Cinematic Shortcuts */}
+        <div className="mt-3 border-t border-mission-edge/70 pt-3">
+          <div className="mb-1.5 px-1 font-mono text-[9px] uppercase tracking-[0.2em] text-slate-500">
+            quick jump
+          </div>
+          <div className="flex flex-col gap-1.5 font-mono text-[10px]">
+            <button
+              type="button"
+              onClick={() => {
+                setMode('SPACE');
+                setSelectedSat(25544);
+                setCameraMode('cupola');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className="rounded-md border border-mission-live/40 bg-mission-live/10 px-2.5 py-1.5 text-left text-mission-live hover:bg-mission-live/20"
+            >
+              ◎ ISS Cupola POV
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('SPACE');
+                toggleTheaterMode();
+              }}
+              className="rounded-md border border-mission-accent/40 bg-mission-accent/10 px-2.5 py-1.5 text-left text-mission-accent hover:bg-mission-accent/20"
+            >
+              ⛶ Glass Theater (F)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('SPACEX');
+                setLaunchTheaterOpen(true);
+              }}
+              className="rounded-md border border-orange-400/40 bg-orange-500/10 px-2.5 py-1.5 text-left text-orange-300 hover:bg-orange-500/20"
+            >
+              🚀 Launch Theater
+            </button>
+            {onOpenPalette ? (
+              <button
+                type="button"
+                onClick={onOpenPalette}
+                className="rounded-md border border-mission-edge bg-mission-bg/60 px-2.5 py-1.5 text-left text-slate-400 hover:border-slate-500 hover:text-slate-200"
+              >
+                ⌘K All Commands
+              </button>
+            ) : null}
+          </div>
+        </div>
       </nav>
 
       {/* Mobile fixed bottom navigation bar — thumb-friendly, zero wasted top space */}

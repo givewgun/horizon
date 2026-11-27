@@ -1,11 +1,13 @@
 /**
- * Cross-panel state for the 3D globe and Mission Control HUD.
- * Coordinates surface pins, active satellite groups, selected/followed satellite,
- * camera fly-to commands (from LaunchTracker / Hazards), overlays, time warp,
- * and reduced-motion mode.
+ * Cross-panel state for the 3D Living Planet globe and Mission Control HUD.
+ * Coordinates surface pins, active satellite groups, selected/followed/Cupola-POV
+ * satellite, camera fly-to commands, Unified Earth overlays (Night Lights, Aurora
+ * Oval, Quakes, Live Flights, Rain Radar, DSN Stations), time warp, Fullscreen
+ * Theater mode, Autopilot wallboard tour, Launch Theater, and Web Audio soundscape.
  */
 
 import { create } from 'zustand';
+import { soundscape } from './soundscape.js';
 
 export interface GlobePin {
   lat: number;
@@ -21,6 +23,8 @@ export interface FlyToTarget {
   ts: number;
 }
 
+export type CameraMode = 'free' | 'follow' | 'cupola';
+
 export interface LiveSatTelemetry {
   catnr: number;
   label: string;
@@ -33,6 +37,12 @@ export interface LiveSatTelemetry {
   elevationDeg?: number;
   azimuthDeg?: number;
   rangeKm?: number;
+  /** True when the spacecraft is currently sunlit (not in Earth's umbra). */
+  inSunlight?: boolean;
+  /** Minutes until the next orbital sunrise or sunset transition. */
+  nextTerminatorMin?: number;
+  /** Whether the next transition is a sunrise or sunset. */
+  nextTerminatorKind?: 'sunrise' | 'sunset';
 }
 
 export type SatGroupId =
@@ -66,19 +76,49 @@ interface GlobeState {
   /** Currently inspected satellite NORAD id. */
   selectedSat: number | null;
   setSelectedSat: (catnr: number | null) => void;
-  /** Lock camera to selected satellite. */
+  /** Legacy boolean kept in sync with cameraMode !== 'free'. */
   followSat: boolean;
   setFollowSat: (v: boolean) => void;
-  /** One-shot camera fly-to target (e.g. from LaunchTracker pad button). */
+  /** Camera tracking mode: free orbit, top-down follow, or ISS Cupola forward POV. */
+  cameraMode: CameraMode;
+  setCameraMode: (m: CameraMode) => void;
+  /** One-shot camera fly-to target (e.g. from LaunchTracker / DSN / Hazards). */
   flyToTarget: FlyToTarget | null;
   requestFlyTo: (t: Omit<FlyToTarget, 'ts'>) => void;
-  /** Visual overlays */
+  /** Visual & Unified Living Planet overlays */
   showFootprints: boolean;
   toggleFootprints: () => void;
   showLaunchPads: boolean;
   toggleLaunchPads: () => void;
   showStarlink: boolean;
   toggleStarlink: () => void;
+  showNightLights: boolean;
+  toggleNightLights: () => void;
+  showAurora: boolean;
+  toggleAurora: () => void;
+  showGlobeQuakes: boolean;
+  toggleGlobeQuakes: () => void;
+  showGlobeFlights: boolean;
+  toggleGlobeFlights: () => void;
+  showGlobeRadar: boolean;
+  toggleGlobeRadar: () => void;
+  showDsnStations: boolean;
+  toggleDsnStations: () => void;
+  /** Full-bleed Glass Cockpit Theater mode for the 3D Globe */
+  theaterMode: boolean;
+  setTheaterMode: (v: boolean) => void;
+  toggleTheaterMode: () => void;
+  /** Wallboard Autopilot tour mode */
+  autopilot: boolean;
+  autopilotLabel: string | null;
+  setAutopilot: (v: boolean) => void;
+  setAutopilotLabel: (label: string | null) => void;
+  /** SpaceX Launch Battle Stations Theater modal */
+  launchTheaterOpen: boolean;
+  setLaunchTheaterOpen: (v: boolean) => void;
+  /** Opt-in Web Audio telemetry soundscape */
+  soundEnabled: boolean;
+  toggleSound: () => void;
   /** Orbital time-warp offset in minutes (-120..+360). 0 = live now. */
   timeOffsetMin: number;
   setTimeOffsetMin: (min: number) => void;
@@ -113,17 +153,59 @@ export const useGlobeStore = create<GlobeState>((set) => ({
       selectedSat: s.selectedSat === catnr ? null : s.selectedSat,
     })),
   selectedSat: 25544,
-  setSelectedSat: (catnr) => set({ selectedSat: catnr, followSat: false }),
+  setSelectedSat: (catnr) => set({ selectedSat: catnr, followSat: false, cameraMode: 'free' }),
   followSat: false,
-  setFollowSat: (v) => set({ followSat: v }),
+  setFollowSat: (v) => set({ followSat: v, cameraMode: v ? 'follow' : 'free' }),
+  cameraMode: 'free',
+  setCameraMode: (m) => {
+    if (m !== 'free') soundscape.playLockChirp();
+    set({ cameraMode: m, followSat: m !== 'free' });
+  },
   flyToTarget: null,
-  requestFlyTo: (t) => set({ flyToTarget: { ...t, ts: Date.now() }, followSat: false }),
+  requestFlyTo: (t) => {
+    soundscape.playRadarPing();
+    set({ flyToTarget: { ...t, ts: Date.now() }, followSat: false, cameraMode: 'free' });
+  },
   showFootprints: true,
   toggleFootprints: () => set((s) => ({ showFootprints: !s.showFootprints })),
   showLaunchPads: true,
   toggleLaunchPads: () => set((s) => ({ showLaunchPads: !s.showLaunchPads })),
   showStarlink: false,
   toggleStarlink: () => set((s) => ({ showStarlink: !s.showStarlink })),
+  showNightLights: true,
+  toggleNightLights: () => set((s) => ({ showNightLights: !s.showNightLights })),
+  showAurora: true,
+  toggleAurora: () => set((s) => ({ showAurora: !s.showAurora })),
+  showGlobeQuakes: true,
+  toggleGlobeQuakes: () => set((s) => ({ showGlobeQuakes: !s.showGlobeQuakes })),
+  showGlobeFlights: false,
+  toggleGlobeFlights: () => set((s) => ({ showGlobeFlights: !s.showGlobeFlights })),
+  showGlobeRadar: false,
+  toggleGlobeRadar: () => set((s) => ({ showGlobeRadar: !s.showGlobeRadar })),
+  showDsnStations: true,
+  toggleDsnStations: () => set((s) => ({ showDsnStations: !s.showDsnStations })),
+  theaterMode: false,
+  setTheaterMode: (v) => set({ theaterMode: v }),
+  toggleTheaterMode: () => set((s) => ({ theaterMode: !s.theaterMode })),
+  autopilot: false,
+  autopilotLabel: null,
+  setAutopilot: (v) => {
+    if (v) soundscape.playLockChirp();
+    set({ autopilot: v, autopilotLabel: v ? 'Initializing mission tour…' : null });
+  },
+  setAutopilotLabel: (label) => set({ autopilotLabel: label }),
+  launchTheaterOpen: false,
+  setLaunchTheaterOpen: (v) => {
+    if (v) soundscape.playLockChirp();
+    set({ launchTheaterOpen: v });
+  },
+  soundEnabled: false,
+  toggleSound: () =>
+    set((s) => {
+      const next = !s.soundEnabled;
+      soundscape.setEnabled(next);
+      return { soundEnabled: next };
+    }),
   timeOffsetMin: 0,
   setTimeOffsetMin: (min) => set({ timeOffsetMin: min }),
   reducedMotion: detectReducedMotion(),

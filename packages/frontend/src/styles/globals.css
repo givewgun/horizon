@@ -9,9 +9,9 @@
 html,
 body {
   min-height: 100%;
-  background-color: #060913;
+  background-color: #040710;
   color: #f1f5f9;
-  overflow-x: hidden;
+  overflow-x: clip;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -19,14 +19,85 @@ body {
   min-height: 100vh;
 }
 
-/* Subtle aerospace mission-control dot-grid backdrop */
+/* Deep aerospace glass-cockpit starfield + nebula backdrop */
 .mission-backdrop {
-  background-color: #060913;
+  background-color: #040710;
   background-image:
-    radial-gradient(circle at 18% 0%, rgba(56, 189, 248, 0.08), transparent 42%),
-    radial-gradient(circle at 84% 12%, rgba(249, 115, 22, 0.06), transparent 38%),
-    radial-gradient(rgba(148, 163, 184, 0.07) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 24px 24px;
+    radial-gradient(ellipse 65% 45% at 15% -5%, rgba(56, 189, 248, 0.14), transparent 60%),
+    radial-gradient(ellipse 50% 40% at 88% 8%, rgba(249, 115, 22, 0.09), transparent 55%),
+    radial-gradient(ellipse 45% 35% at 50% 100%, rgba(16, 185, 129, 0.06), transparent 60%),
+    radial-gradient(rgba(148, 163, 184, 0.09) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 28px 28px;
+}
+
+/* Luminous glass-cockpit HUD panels with subtle aerospace corner ticks */
+.hud-panel {
+  position: relative;
+  background: linear-gradient(160deg, rgba(13, 20, 38, 0.84) 0%, rgba(7, 11, 22, 0.9) 100%);
+  border: 1px solid rgba(56, 189, 248, 0.16);
+  box-shadow:
+    0 12px 32px -12px rgba(0, 0, 0, 0.75),
+    inset 0 1px 0 0 rgba(148, 163, 184, 0.08);
+  backdrop-filter: blur(12px);
+}
+
+.hud-panel::before,
+.hud-panel::after {
+  content: '';
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  pointer-events: none;
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.hud-panel::before {
+  top: -1px;
+  left: -1px;
+  border-top: 2px solid;
+  border-left: 2px solid;
+  border-top-left-radius: 8px;
+}
+
+.hud-panel::after {
+  bottom: -1px;
+  right: -1px;
+  border-bottom: 2px solid;
+  border-right: 2px solid;
+  border-bottom-right-radius: 8px;
+}
+
+.hud-panel-orange {
+  border-color: rgba(249, 115, 22, 0.28);
+}
+
+.hud-panel-orange::before,
+.hud-panel-orange::after {
+  border-color: rgba(251, 146, 60, 0.6);
+}
+
+.glass-hud {
+  background: rgba(6, 10, 22, 0.78);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  box-shadow:
+    0 10px 30px -10px rgba(0, 0, 0, 0.8),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  backdrop-filter: blur(14px);
+}
+
+/* Tabular figures for zero-jitter telemetry counters */
+.font-mono {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle animated scanline accent for cinematic HUD strips */
+.hud-scanline {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 3px,
+    rgba(56, 189, 248, 0.03) 4px
+  );
 }
 
 /* Crisp custom scrollbars for telemetry tables & strips */
@@ -51,6 +122,60 @@ body {
 
 input[type='range'] {
   accent-color: #38bdf8;
+}
+
+/* Dark aerospace glass styling for MapLibre zoom controls */
+.maplibregl-ctrl-group {
+  background: rgba(6, 10, 22, 0.85) !important;
+  border: 1px solid rgba(56, 189, 248, 0.28) !important;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.6) !important;
+  backdrop-filter: blur(10px);
+}
+.maplibregl-ctrl-group button {
+  background-color: transparent !important;
+  border-color: rgba(30, 41, 59, 0.8) !important;
+}
+.maplibregl-ctrl-group button:hover {
+  background-color: rgba(56, 189, 248, 0.15) !important;
+}
+.maplibregl-ctrl-group button .maplibregl-ctrl-icon {
+  filter: invert(1) brightness(1.4);
+}
+
+/* Dark glass styling for MapLibre zoom/navigation controls */
+.maplibregl-ctrl-group {
+  background: rgba(11, 17, 32, 0.88) !important;
+  border: 1px solid rgba(56, 189, 248, 0.28) !important;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.6) !important;
+  backdrop-filter: blur(8px);
+}
+.maplibregl-ctrl-group button {
+  background: transparent !important;
+  border-color: rgba(56, 189, 248, 0.16) !important;
+}
+.maplibregl-ctrl-group button:hover {
+  background: rgba(56, 189, 248, 0.16) !important;
+}
+.maplibregl-ctrl-group button span.maplibregl-ctrl-icon {
+  filter: invert(1) brightness(1.4);
+}
+
+/* Dark aerospace styling for MapLibre zoom controls */
+.maplibregl-ctrl-group {
+  background: rgba(6, 10, 22, 0.88) !important;
+  border: 1px solid rgba(56, 189, 248, 0.28) !important;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.65) !important;
+  backdrop-filter: blur(10px);
+}
+.maplibregl-ctrl-group button {
+  background-color: transparent !important;
+  border-color: rgba(56, 189, 248, 0.16) !important;
+}
+.maplibregl-ctrl-group button:hover {
+  background-color: rgba(56, 189, 248, 0.16) !important;
+}
+.maplibregl-ctrl-group button .maplibregl-ctrl-icon {
+  filter: invert(0.92) sepia(0.15) saturate(2.5) hue-rotate(175deg);
 }
 
 @media (prefers-reduced-motion: reduce) {

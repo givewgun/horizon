@@ -24,6 +24,7 @@ import {
   formatUtcAndBangkok,
 } from '../../lib/time.js';
 import { getWeatherName } from '../earth/LocalForecast.js';
+import { LaunchTheater } from './LaunchTheater.js';
 
 type ManifestTab = 'upcoming' | 'recent';
 type VehicleFilter = 'All' | 'Falcon 9' | 'Falcon Heavy' | 'Starship';
@@ -76,6 +77,8 @@ export function SpaceXMode(): JSX.Element {
   const requestFlyTo = useGlobeStore((s) => s.requestFlyTo);
   const showStarlink = useGlobeStore((s) => s.showStarlink);
   const toggleStarlink = useGlobeStore((s) => s.toggleStarlink);
+  const launchTheaterOpen = useGlobeStore((s) => s.launchTheaterOpen);
+  const setLaunchTheaterOpen = useGlobeStore((s) => s.setLaunchTheaterOpen);
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(new Date()), 1000);
@@ -172,7 +175,14 @@ export function SpaceXMode(): JSX.Element {
               </span>
             ) : null}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setLaunchTheaterOpen(true)}
+              className="rounded border border-orange-400/70 bg-orange-500/20 px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-orange-200 shadow-[0_0_16px_rgba(251,146,60,0.25)] hover:bg-orange-500/30"
+            >
+              🚀 Launch Theater
+            </button>
             <button
               type="button"
               onClick={openStarlinkIn3D}
@@ -280,7 +290,9 @@ export function SpaceXMode(): JSX.Element {
           <div className="text-[10px] text-slate-500">
             {data.stats.avgDaysBetweenLaunches !== undefined
               ? `1 every ${data.stats.avgDaysBetweenLaunches} days`
-              : 'high cadence'}
+              : data.recent.length === 0
+                ? 'awaiting recent feed'
+                : 'high cadence'}
           </div>
         </div>
 
@@ -397,7 +409,7 @@ export function SpaceXMode(): JSX.Element {
       </section>
 
       {/* 4. STARBASE LIVE CAMS & STARSHIP PROGRAM + BOOSTER FLEET LEADERBOARD */}
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+      <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
         {/* Starbase & Starship Operations */}
         <section className="flex flex-col gap-3 rounded-lg border border-orange-500/30 bg-mission-panel/60 p-4">
           <header className="flex items-center justify-between gap-2">
@@ -658,7 +670,8 @@ export function SpaceXMode(): JSX.Element {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 font-mono text-[10px]">
-            <div className="flex gap-1">
+            <div className="flex items-center gap-1">
+              <span className="text-[9px] uppercase text-slate-500">Vehicle:</span>
               {(['All', 'Falcon 9', 'Falcon Heavy', 'Starship'] as VehicleFilter[]).map((vf) => (
                 <button
                   key={vf}
@@ -675,7 +688,9 @@ export function SpaceXMode(): JSX.Element {
                 </button>
               ))}
             </div>
-            <div className="flex gap-1">
+            <span className="hidden h-3 w-px bg-mission-edge sm:inline-block" aria-hidden="true" />
+            <div className="flex items-center gap-1">
+              <span className="text-[9px] uppercase text-slate-500">Recovery:</span>
               {(['All', 'ASDS', 'RTLS', 'Catch'] as RecoveryFilter[]).map((rf) => (
                 <button
                   key={rf}
@@ -771,6 +786,13 @@ export function SpaceXMode(): JSX.Element {
           </div>
         )}
       </section>
+
+      <LaunchTheater
+        open={launchTheaterOpen}
+        onClose={() => setLaunchTheaterOpen(false)}
+        {...(nextLaunch && { launch: nextLaunch })}
+        {...(nextPadWx && { padWeather: nextPadWx })}
+      />
     </div>
   );
 }

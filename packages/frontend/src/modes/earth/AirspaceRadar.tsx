@@ -93,7 +93,7 @@ export function AirspaceRadar(): JSX.Element {
   const scopeR = 132;
 
   return (
-    <section className="flex flex-col gap-3 rounded-xl border border-mission-edge bg-mission-panel/70 p-3.5 shadow-lg sm:p-4">
+    <section className="hud-panel flex flex-col gap-3 rounded-xl p-3.5 sm:p-4">
       <header className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <h2 className="truncate font-mono text-xs font-semibold uppercase tracking-widest text-slate-100">
@@ -205,47 +205,67 @@ export function AirspaceRadar(): JSX.Element {
               {/* Observer center dot */}
               <circle cx={cx} cy={cy} r={3.5} fill="#38bdf8" stroke="#e0f2fe" strokeWidth="1" />
 
-              {/* Live aircraft blips with directional velocity vectors */}
-              {filtered.map((ac) => {
-                const frac = Math.min(0.98, ac.distanceKm / maxRangeKm);
-                const brgRad = (ac.bearingDeg * Math.PI) / 180;
-                const x = cx + Math.sin(brgRad) * frac * scopeR;
-                const y = cy - Math.cos(brgRad) * frac * scopeR;
-                const trkRad = (ac.trackDeg * Math.PI) / 180;
-                const vecLen = ac.onGround ? 0 : Math.min(14, Math.max(6, ac.groundSpeedKts / 40));
-                const vx = x + Math.sin(trkRad) * vecLen;
-                const vy = y - Math.cos(trkRad) * vecLen;
-                const color = altColor(ac);
-                const isSelected = selected?.hex === ac.hex;
+              {/* Live aircraft blips with directional velocity vectors + de-cluttered labels */}
+              {(() => {
+                const labeledCoords: Array<{ x: number; y: number }> = [];
+                if (selected) {
+                  const sFrac = Math.min(0.98, selected.distanceKm / maxRangeKm);
+                  const sBrg = (selected.bearingDeg * Math.PI) / 180;
+                  labeledCoords.push({
+                    x: cx + Math.sin(sBrg) * sFrac * scopeR,
+                    y: cy - Math.cos(sBrg) * sFrac * scopeR,
+                  });
+                }
+                return filtered.map((ac) => {
+                  const frac = Math.min(0.98, ac.distanceKm / maxRangeKm);
+                  const brgRad = (ac.bearingDeg * Math.PI) / 180;
+                  const x = cx + Math.sin(brgRad) * frac * scopeR;
+                  const y = cy - Math.cos(brgRad) * frac * scopeR;
+                  const trkRad = (ac.trackDeg * Math.PI) / 180;
+                  const vecLen = ac.onGround ? 0 : Math.min(14, Math.max(6, ac.groundSpeedKts / 40));
+                  const vx = x + Math.sin(trkRad) * vecLen;
+                  const vy = y - Math.cos(trkRad) * vecLen;
+                  const color = altColor(ac);
+                  const isSelected = selected?.hex === ac.hex;
 
-                return (
-                  <g
-                    key={ac.hex}
-                    onClick={() => setSelectedHex(ac.hex)}
-                    className="cursor-pointer"
-                  >
-                    {vecLen > 0 ? (
-                      <line x1={x} y1={y} x2={vx} y2={vy} stroke={color} strokeWidth={isSelected ? 2 : 1.2} strokeOpacity={0.85} />
-                    ) : null}
-                    {isSelected ? (
-                      <circle cx={x} cy={y} r={8} fill="none" stroke="#ffffff" strokeWidth="1.2" />
-                    ) : null}
-                    <circle cx={x} cy={y} r={isSelected ? 4 : 2.8} fill={color} />
-                    {isSelected || ac.distanceKm < maxRangeKm * 0.28 ? (
-                      <text
-                        x={x + 5}
-                        y={y - 4}
-                        fill={isSelected ? '#ffffff' : '#cbd5e1'}
-                        fontSize={isSelected ? '8.5' : '7'}
-                        fontWeight={isSelected ? 'bold' : 'normal'}
-                        fontFamily="ui-monospace, monospace"
-                      >
-                        {ac.callsign}
-                      </text>
-                    ) : null}
-                  </g>
-                );
-              })}
+                  let showLabel = isSelected;
+                  if (!showLabel && labeledCoords.length < 5) {
+                    const tooClose = labeledCoords.some((p) => Math.hypot(p.x - x, p.y - y) < 34);
+                    if (!tooClose) {
+                      showLabel = true;
+                      labeledCoords.push({ x, y });
+                    }
+                  }
+
+                  return (
+                    <g
+                      key={ac.hex}
+                      onClick={() => setSelectedHex(ac.hex)}
+                      className="cursor-pointer"
+                    >
+                      {vecLen > 0 ? (
+                        <line x1={x} y1={y} x2={vx} y2={vy} stroke={color} strokeWidth={isSelected ? 2 : 1.2} strokeOpacity={0.85} />
+                      ) : null}
+                      {isSelected ? (
+                        <circle cx={x} cy={y} r={8} fill="none" stroke="#ffffff" strokeWidth="1.2" />
+                      ) : null}
+                      <circle cx={x} cy={y} r={isSelected ? 4 : 2.8} fill={color} />
+                      {showLabel ? (
+                        <text
+                          x={x + 5}
+                          y={y - 4}
+                          fill={isSelected ? '#ffffff' : '#cbd5e1'}
+                          fontSize={isSelected ? '8.5' : '7'}
+                          fontWeight={isSelected ? 'bold' : 'normal'}
+                          fontFamily="ui-monospace, monospace"
+                        >
+                          {ac.callsign}
+                        </text>
+                      ) : null}
+                    </g>
+                  );
+                });
+              })()}
             </svg>
 
             {/* Altitude legend */}

@@ -6,7 +6,9 @@
 import type { FastifyInstance } from 'fastify';
 import type {
   ApiResult,
+  AuroraOvalSnapshot,
   CrewManifest,
+  DsnSnapshot,
   FeedStatus,
   Launch,
   NearEarthObject,
@@ -21,6 +23,8 @@ import type { CelestrakClient } from '../proxy/celestrak.js';
 import type { YouTubeLiveClient, LiveLookup } from '../proxy/youtube.js';
 import type { DeepSpaceClient } from '../proxy/deepspace.js';
 import type { SpaceXClient } from '../proxy/spacex.js';
+import type { DsnClient } from '../proxy/dsn.js';
+import { isSdoChannel, type AuroraSolarClient } from '../proxy/aurora.js';
 
 interface Deps {
   ll2: LL2Client;
@@ -29,6 +33,8 @@ interface Deps {
   youtube: YouTubeLiveClient;
   deepspace: DeepSpaceClient;
   spacex: SpaceXClient;
+  dsn: DsnClient;
+  auroraSolar: AuroraSolarClient;
 }
 
 function ok<T>(data: T, status: FeedStatus, ageMs?: number): ApiResult<T> {
@@ -165,6 +171,54 @@ export function registerSpaceRoutes(app: FastifyInstance, deps: Deps): void {
       if (cached) return ok<StarlinkSwarm>(cached.data, 'SNAPSHOT', cached.ageMs);
       app.log.warn({ err: e }, 'starlink swarm failed, no cache');
       return reply.code(502).send(err('Starlink swarm unavailable', 'STARLINK_DOWN'));
+    }
+  });
+
+  app.get('/api/dsn', async (_req, reply) => {
+    try {
+      const { data, ageMs } = await deps.dsn.get();
+      return ok<DsnSnapshot>(data, 'LIVE', ageMs);
+    } catch (e) {
+      const cached = deps.dsn.lastGood();
+      if (cached) return ok<DsnSnapshot>(cached.data, 'SNAPSHOT', cached.ageMs);
+      app.log.warn({ err: e }, 'nasa dsn feed failed, no cache');
+      return reply.code(502).send(err('NASA DSN feed unavailable', 'DSN_DOWN'));
+    }
+  });
+
+  app.get('/api/aurora', async (_req, reply) => {
+    try {
+      const { data, ageMs } = await deps.auroraSolar.aurora();
+      return ok<AuroraOvalSnapshot>(data, 'REALTIME', ageMs);
+    } catch (e) {
+      const cached = deps.auroraSolar.lastGoodAurora();
+      if (cached) return ok<AuroraOvalSnapshot>(cached.data, 'SNAPSHOT', cached.ageMs);
+      app.log.warn({ err: e }, 'noaa ovation aurora feed failed, no cache');
+      return reply.code(502).send(err('NOAA OVATION aurora unavailable', 'AURORA_DOWN'));
+    }
+  });
+
+  app.get<{ Params: { channel: string } }>('/api/solar/sdo/:channel', async (req, reply) => {
+    const { channel } = req.params;
+    if (!isSdoChannel(channel)) {
+      return reply.code(400).send(err('invalid SDO channel', 'BAD_SDO_CHANNEL'));
+    }
+    try {
+      const { data } = await deps.auroraSolar.sdoImage(channel);
+      return reply
+        .header('Content-Type', 'image/jpeg')
+        .header('Cache-Control', 'public, max-age=300')
+        .send(data);
+    } catch (e) {
+      const cached = deps.auroraSolar.lastGoodSdo(channel);
+      if (cached) {
+        return reply
+          .header('Content-Type', 'image/jpeg')
+          .header('Cache-Control', 'public, max-age=120')
+          .send(cached.data);
+      }
+      app.log.warn({ err: e, channel }, 'nasa sdo image failed');
+      return reply.code(502).send(err('NASA SDO imagery unavailable', 'SDO_DOWN'));
     }
   });
 }

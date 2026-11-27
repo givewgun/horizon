@@ -20,6 +20,8 @@ import { useGlobeStore } from '../../lib/globeStore.js';
 import { StatusBadge } from '../../components/common/StatusBadge.js';
 import { formatShortUtcAndBangkok } from '../../lib/time.js';
 import { getWeatherName } from './LocalForecast.js';
+import { solarTerminatorGeoJson, TECTONIC_PLATES_GEOJSON } from '../../lib/earthGeo.js';
+import { soundscape } from '../../lib/soundscape.js';
 
 type MapEngine = 'native' | 'windy';
 type Basemap = 'dark' | 'satellite';
@@ -57,10 +59,14 @@ export function WeatherMap(): JSX.Element {
   const [showFlights, setShowFlights] = useState(true);
   const [showQuakes, setShowQuakes] = useState(true);
   const [showEvents, setShowEvents] = useState(true);
+  const [showTerminator, setShowTerminator] = useState(true);
+  const [showPlates, setShowPlates] = useState(true);
+  const [mapFullscreen, setMapFullscreen] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [frameIdx, setFrameIdx] = useState(0);
   const [windyOverlay, setWindyOverlay] = useState<WindyOverlay>('wind');
   const [inspected, setInspected] = useState<InspectedPoint | null>(null);
+  const reducedMotion = useGlobeStore((s) => s.reducedMotion);
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -147,10 +153,58 @@ export function WeatherMap(): JSX.Element {
             type: 'geojson',
             data: { type: 'FeatureCollection', features: [] },
           },
+          'night-poly': {
+            type: 'geojson',
+            data: solarTerminatorGeoJson(new Date()).night as unknown as GeoJSON.FeatureCollection,
+          },
+          'terminator-line': {
+            type: 'geojson',
+            data: solarTerminatorGeoJson(new Date()).line as unknown as GeoJSON.FeatureCollection,
+          },
+          'tectonic-plates': {
+            type: 'geojson',
+            data: TECTONIC_PLATES_GEOJSON as unknown as GeoJSON.FeatureCollection,
+          },
         },
         layers: [
           { id: 'basemap-layer', type: 'raster', source: 'basemap' },
           { id: 'labels-layer', type: 'raster', source: 'labels', paint: { 'raster-opacity': 0.9 } },
+          {
+            id: 'night-fill',
+            type: 'fill',
+            source: 'night-poly',
+            paint: { 'fill-color': '#020617', 'fill-opacity': 0.42 },
+          },
+          {
+            id: 'terminator-glow',
+            type: 'line',
+            source: 'terminator-line',
+            paint: { 'line-color': '#f59e0b', 'line-width': 1.8, 'line-opacity': 0.72 },
+          },
+          {
+            id: 'plates-line',
+            type: 'line',
+            source: 'tectonic-plates',
+            paint: {
+              'line-color': '#f97316',
+              'line-width': 1.2,
+              'line-opacity': 0.55,
+              'line-dasharray': [3, 2],
+            },
+          },
+          {
+            id: 'quakes-shockwave',
+            type: 'circle',
+            source: 'quakes',
+            filter: ['>=', ['get', 'mag'], 4.5],
+            paint: {
+              'circle-radius': 18,
+              'circle-color': 'rgba(0,0,0,0)',
+              'circle-stroke-color': '#f59e0b',
+              'circle-stroke-width': 1.5,
+              'circle-stroke-opacity': 0.55,
+            },
+          },
           {
             id: 'quakes-glow',
             type: 'circle',
@@ -225,6 +279,7 @@ export function WeatherMap(): JSX.Element {
       const hit = features[0];
       if (hit?.layer.id === 'flights-core' && hit.properties) {
         const p = hit.properties as { callsign?: string; type?: string; alt?: number; gs?: number; track?: number };
+        soundscape.playRadarPing();
         setInspected({
           lat: e.lngLat.lat,
           lon: e.lngLat.lng,
@@ -235,6 +290,7 @@ export function WeatherMap(): JSX.Element {
       }
       if (hit?.layer.id === 'quakes-core' && hit.properties) {
         const p = hit.properties as { place?: string; mag?: number; depth?: number; time?: string };
+        soundscape.playSeismicChime(Number(p.mag ?? 4.5));
         setInspected({
           lat: e.lngLat.lat,
           lon: e.lngLat.lng,
@@ -369,6 +425,65 @@ export function WeatherMap(): JSX.Element {
     else map.once('load', apply);
   }, [airspace, showFlights, engine]);
 
+  // Sync Solar Terminator & Tectonic Plates visibility + 60s terminator refresh.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || engine !== 'native') return;
+    const apply = (): void => {
+      if (map.getLayer('night-fill')) {
+        map.setLayoutProperty('night-fill', 'visibility', showTerminator ? 'visible' : 'none');
+      }
+      if (map.getLayer('terminator-glow')) {
+        map.setLayoutProperty('terminator-glow', 'visibility', showTerminator ? 'visible' : 'none');
+      }
+      if (map.getLayer('plates-line')) {
+        map.setLayoutProperty('plates-line', 'visibility', showPlates ? 'visible' : 'none');
+      }
+      if (showTerminator) {
+        const term = solarTerminatorGeoJson(new Date());
+        const nSrc = map.getSource('night-poly') as maplibregl.GeoJSONSource | undefined;
+        const lSrc = map.getSource('terminator-line') as maplibregl.GeoJSONSource | undefined;
+        nSrc?.setData(term.night as unknown as GeoJSON.FeatureCollection);
+        lSrc?.setData(term.line as unknown as GeoJSON.FeatureCollection);
+      }
+    };
+    if (mapLoadedRef.current) apply();
+    else map.once('load', apply);
+    const id = window.setInterval(() => {
+      if (mapLoadedRef.current && showTerminator) apply();
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, [showTerminator, showPlates, engine]);
+
+  // Smooth expanding seismic shockwave animation on M4.5+ quakes.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || engine !== 'native' || reducedMotion || !showQuakes) return;
+    let step = 0;
+    const id = window.setInterval(() => {
+      if (!mapLoadedRef.current || !map.getLayer('quakes-shockwave')) return;
+      step = (step + 1) % 24;
+      const frac = step / 24;
+      map.setPaintProperty('quakes-shockwave', 'circle-radius', 8 + frac * 28);
+      map.setPaintProperty('quakes-shockwave', 'circle-stroke-opacity', Math.max(0.05, 0.72 * (1 - frac)));
+    }, 90);
+    return () => window.clearInterval(id);
+  }, [engine, reducedMotion, showQuakes]);
+
+  // Resize MapLibre smoothly when toggling fullscreen theater & Escape exits.
+  useEffect(() => {
+    const map = mapRef.current;
+    const resizeTimer = map ? window.setTimeout(() => map.resize(), 60) : null;
+    const onKey = (e: KeyboardEvent): void => {
+      if (mapFullscreen && e.key === 'Escape') setMapFullscreen(false);
+    };
+    if (mapFullscreen) window.addEventListener('keydown', onKey);
+    return () => {
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+      if (mapFullscreen) window.removeEventListener('keydown', onKey);
+    };
+  }, [mapFullscreen]);
+
   // Sync RainViewer animated precipitation radar raster tile layer.
   const activeFrame = radarFrames[frameIdx];
   useEffect(() => {
@@ -420,7 +535,13 @@ export function WeatherMap(): JSX.Element {
   const frameTime = activeFrame ? formatShortUtcAndBangkok(activeFrame.time * 1000) : null;
 
   return (
-    <section className="flex flex-col rounded-xl border border-mission-edge bg-mission-panel/70 p-3.5 shadow-lg sm:p-4">
+    <section
+      className={
+        mapFullscreen
+          ? 'fixed inset-0 z-50 flex flex-col bg-[#040710] p-3 sm:p-4'
+          : 'hud-panel flex flex-col rounded-xl p-3.5 sm:p-4'
+      }
+    >
       <header className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="font-mono text-xs font-semibold uppercase tracking-widest text-slate-100">
@@ -453,7 +574,16 @@ export function WeatherMap(): JSX.Element {
             </button>
           </div>
         </div>
-        <StatusBadge status="REALTIME" />
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setMapFullscreen((v) => !v)}
+            className="rounded border border-mission-accent/50 bg-mission-accent/10 px-2 py-0.5 font-mono text-[10px] uppercase text-mission-accent hover:bg-mission-accent/20"
+          >
+            {mapFullscreen ? '✕ Exit Theater' : '⛶ Theater'}
+          </button>
+          <StatusBadge status="REALTIME" />
+        </div>
       </header>
 
       {engine === 'native' ? (
@@ -509,6 +639,30 @@ export function WeatherMap(): JSX.Element {
               >
                 🔥 EONET ({hazards?.events.length ?? 0})
               </button>
+              <button
+                type="button"
+                onClick={() => setShowTerminator((v) => !v)}
+                aria-pressed={showTerminator}
+                className={`rounded-full border px-2.5 py-0.5 ${
+                  showTerminator
+                    ? 'border-indigo-400/70 bg-indigo-500/15 text-indigo-300'
+                    : 'border-mission-edge text-slate-400'
+                }`}
+              >
+                ☾ Day/Night
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPlates((v) => !v)}
+                aria-pressed={showPlates}
+                className={`rounded-full border px-2.5 py-0.5 ${
+                  showPlates
+                    ? 'border-rose-400/70 bg-rose-500/15 text-rose-300'
+                    : 'border-mission-edge text-slate-400'
+                }`}
+              >
+                ⚡ Plates
+              </button>
             </div>
             <div className="flex gap-1 font-mono text-[10px]">
               <button
@@ -536,8 +690,15 @@ export function WeatherMap(): JSX.Element {
             </div>
           </div>
 
-          <div className="relative overflow-hidden rounded-lg border border-mission-edge bg-black">
-            <div ref={mapContainerRef} className="h-[320px] w-full sm:h-[430px]" />
+          <div
+            className={`relative overflow-hidden rounded-lg border border-mission-edge bg-black ${
+              mapFullscreen ? 'flex-1' : ''
+            }`}
+          >
+            <div
+              ref={mapContainerRef}
+              className={mapFullscreen ? 'h-full min-h-[420px] w-full' : 'h-[320px] w-full sm:h-[430px]'}
+            />
 
             {/* Click-to-inspect overlay card */}
             {inspected ? (

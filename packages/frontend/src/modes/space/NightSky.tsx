@@ -492,7 +492,7 @@ export function NightSky(): JSX.Element {
           : 'Dark sky';
 
   return (
-    <section className="rounded-lg border border-mission-edge bg-mission-panel/60 p-4">
+    <section className="hud-panel rounded-xl p-4">
       <header className="mb-2 flex items-center justify-between gap-2">
         <h2 className="truncate font-mono text-xs uppercase tracking-widest text-slate-200">
           Night sky · {view.label}

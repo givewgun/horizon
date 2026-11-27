@@ -19,6 +19,7 @@ import {
   Cartesian2,
   Cartesian3,
   Color,
+  DistanceDisplayCondition,
   Ellipsoid,
   ImageryLayer,
   Ion,
@@ -36,11 +37,22 @@ import {
 } from 'cesium';
 import 'cesium/Build/Cesium/Widgets/widgets.css';
 import type { SatRec } from 'satellite.js';
-import type { Launch, SatellitePass, StarlinkSwarm, TLE } from '@horizon/shared';
+import type {
+  AirspaceSnapshot,
+  AuroraOvalSnapshot,
+  DsnSnapshot,
+  EarthHazards,
+  Launch,
+  RadarMeta,
+  SatellitePass,
+  StarlinkSwarm,
+  TLE,
+} from '@horizon/shared';
 import { apiGet } from '../../lib/api.js';
 import { useLocation } from '../../context/LocationContext.js';
 import { FeedFallback } from '../../components/common/FeedFallback.js';
 import {
+  bearingBetween,
   compassDir,
   footprintRadiusKm,
   groundTrack,
@@ -48,8 +60,10 @@ import {
   nextPasses,
   orbitalPeriodMin,
   propagateAt,
+  satSunStatus,
   satVelocityKms,
   tleToSatrec,
+  type SatSunStatus,
 } from '../../lib/orbits.js';
 import { formatShortUtcAndBangkok, formatUtcAndBangkok } from '../../lib/time.js';
 import { useGlobeStore, type LiveSatTelemetry, type SatGroupId } from '../../lib/globeStore.js';
@@ -72,6 +86,70 @@ interface SatEntities {
   color: Color;
 }
 
+const NIGHT_LIGHTS_URL =
+  'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_CityLights_2012/default/GoogleMapsCompatible_Level8/{z}/{y}/{x}.jpg';
+const SUN_TICK_MS = 10_000;
+
+const AURORA_GREEN = Color.fromCssColorString('#22c55e');
+const AURORA_CYAN = Color.fromCssColorString('#2dd4bf');
+const AURORA_VIOLET = Color.fromCssColorString('#a855f7');
+const QUAKE_AMBER = Color.fromCssColorString('#f59e0b');
+const QUAKE_RED = Color.fromCssColorString('#ef4444');
+
+function auroraColor(probability: number): Color {
+  const t = Math.max(0, Math.min(1, probability / 100));
+  return t < 0.5
+    ? Color.lerp(AURORA_GREEN, AURORA_CYAN, t * 2, new Color())
+    : Color.lerp(AURORA_CYAN, AURORA_VIOLET, (t - 0.5) * 2, new Color());
+}
+
+/** Remove the previous point collection (if any) and optionally build a fresh one. */
+function replaceCollection(
+  viewer: Viewer,
+  ref: { current: PointPrimitiveCollection | null },
+  fill?: (col: PointPrimitiveCollection) => void,
+): void {
+  if (ref.current) {
+    if (!ref.current.isDestroyed()) viewer.scene.primitives.remove(ref.current);
+    ref.current = null;
+  }
+  if (!fill) return;
+  const col = viewer.scene.primitives.add(new PointPrimitiveCollection()) as PointPrimitiveCollection;
+  fill(col);
+  ref.current = col;
+}
+
+function removeLayer(viewer: Viewer, ref: { current: ImageryLayer | null }): void {
+  if (ref.current && viewer.imageryLayers.contains(ref.current)) {
+    viewer.imageryLayers.remove(ref.current, true);
+  }
+  ref.current = null;
+}
+
+function Pill(props: {
+  label: string;
+  on: boolean;
+  onClick: () => void;
+  tone?: 'accent' | 'orange';
+}): JSX.Element {
+  const onCls =
+    props.tone === 'orange'
+      ? 'border-orange-400 bg-orange-500/15 text-orange-300'
+      : 'border-mission-accent bg-mission-accent/15 text-mission-accent';
+  return (
+    <button
+      type="button"
+      onClick={props.onClick}
+      aria-pressed={props.on}
+      className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${
+        props.on ? onCls : 'border-mission-edge text-slate-400 hover:text-slate-200'
+      }`}
+    >
+      {props.label}
+    </button>
+  );
+}
+
 export function SatelliteGlobeInner(): JSX.Element {
   const { location } = useLocation();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -83,6 +161,30 @@ export function SatelliteGlobeInner(): JSX.Element {
   const pinEntityRef = useRef<Entity | null>(null);
   const starlinkColRef = useRef<PointPrimitiveCollection | null>(null);
   const starlinkRecsRef = useRef<Array<{ rec: SatRec; pt: PointPrimitive }>>([]);
+  const auroraColRef = useRef<PointPrimitiveCollection | null>(null);
+  const quakeColRef = useRef<PointPrimitiveCollection | null>(null);
+  const flightColRef = useRef<PointPrimitiveCollection | null>(null);
+  const nightLayerRef = useRef<ImageryLayer | null>(null);
+  const radarLayerRef = useRef<ImageryLayer | null>(null);
+  const dsnEntitiesRef = useRef<Entity[]>([]);
+  const sunRef = useRef<{ catnr: number; at: number; status: SatSunStatus } | null>(null);
+
+  const cameraMode = useGlobeStore((s) => s.cameraMode);
+  const setCameraMode = useGlobeStore((s) => s.setCameraMode);
+  const theaterMode = useGlobeStore((s) => s.theaterMode);
+  const toggleTheaterMode = useGlobeStore((s) => s.toggleTheaterMode);
+  const showNightLights = useGlobeStore((s) => s.showNightLights);
+  const toggleNightLights = useGlobeStore((s) => s.toggleNightLights);
+  const showAurora = useGlobeStore((s) => s.showAurora);
+  const toggleAurora = useGlobeStore((s) => s.toggleAurora);
+  const showGlobeQuakes = useGlobeStore((s) => s.showGlobeQuakes);
+  const toggleGlobeQuakes = useGlobeStore((s) => s.toggleGlobeQuakes);
+  const showGlobeFlights = useGlobeStore((s) => s.showGlobeFlights);
+  const toggleGlobeFlights = useGlobeStore((s) => s.toggleGlobeFlights);
+  const showGlobeRadar = useGlobeStore((s) => s.showGlobeRadar);
+  const toggleGlobeRadar = useGlobeStore((s) => s.toggleGlobeRadar);
+  const showDsnStations = useGlobeStore((s) => s.showDsnStations);
+  const toggleDsnStations = useGlobeStore((s) => s.toggleDsnStations);
 
   const groups = useGlobeStore((s) => s.groups);
   const toggleGroup = useGlobeStore((s) => s.toggleGroup);
@@ -93,8 +195,6 @@ export function SatelliteGlobeInner(): JSX.Element {
   const setPin = useGlobeStore((s) => s.setPin);
   const selectedSat = useGlobeStore((s) => s.selectedSat);
   const setSelectedSat = useGlobeStore((s) => s.setSelectedSat);
-  const followSat = useGlobeStore((s) => s.followSat);
-  const setFollowSat = useGlobeStore((s) => s.setFollowSat);
   const flyToTarget = useGlobeStore((s) => s.flyToTarget);
   const showFootprints = useGlobeStore((s) => s.showFootprints);
   const toggleFootprints = useGlobeStore((s) => s.toggleFootprints);
@@ -122,8 +222,10 @@ export function SatelliteGlobeInner(): JSX.Element {
   observerRef.current = { lat: pin?.lat ?? location.lat, lon: pin?.lon ?? location.lon };
   const selectedSatRef = useRef(selectedSat);
   selectedSatRef.current = selectedSat;
-  const followSatRef = useRef(followSat);
-  followSatRef.current = followSat;
+  const cameraModeRef = useRef(cameraMode);
+  cameraModeRef.current = cameraMode;
+  const obsLat = pin?.lat ?? location.lat;
+  const obsLon = pin?.lon ?? location.lon;
   const showFootprintsRef = useRef(showFootprints);
   showFootprintsRef.current = showFootprints;
   const timeOffsetRef = useRef(timeOffsetMin);
@@ -143,6 +245,45 @@ export function SatelliteGlobeInner(): JSX.Element {
     queryFn: () => apiGet<StarlinkSwarm>('/starlink/swarm'),
     enabled: showStarlink,
     staleTime: 60 * 60_000,
+  });
+
+  const { data: aurora } = useQuery<AuroraOvalSnapshot>({
+    queryKey: ['aurora', 'oval'],
+    queryFn: () => apiGet<AuroraOvalSnapshot>('/aurora'),
+    enabled: showAurora,
+    staleTime: 5 * 60_000,
+  });
+
+  const { data: hazards } = useQuery<EarthHazards>({
+    queryKey: ['hazards'],
+    queryFn: () => apiGet<EarthHazards>('/hazards'),
+    enabled: showGlobeQuakes,
+    staleTime: 5 * 60_000,
+  });
+
+  const flightLat = Math.round(obsLat * 10) / 10;
+  const flightLon = Math.round(obsLon * 10) / 10;
+  const { data: airspace } = useQuery<AirspaceSnapshot>({
+    queryKey: ['airspace', 'globe', flightLat, flightLon],
+    queryFn: () =>
+      apiGet<AirspaceSnapshot>(`/airspace?lat=${flightLat}&lon=${flightLon}&radiusNm=150`),
+    enabled: showGlobeFlights,
+    staleTime: 10_000,
+    refetchInterval: showGlobeFlights ? 15_000 : false,
+  });
+
+  const { data: radar } = useQuery<RadarMeta>({
+    queryKey: ['radar', 'meta'],
+    queryFn: () => apiGet<RadarMeta>('/radar/meta'),
+    enabled: showGlobeRadar,
+    staleTime: 5 * 60_000,
+  });
+
+  const { data: dsn } = useQuery<DsnSnapshot>({
+    queryKey: ['dsn'],
+    queryFn: () => apiGet<DsnSnapshot>('/dsn'),
+    enabled: showDsnStations,
+    staleTime: 30_000,
   });
 
   const activePresets = useMemo<SatPreset[]>(() => {
@@ -256,6 +397,13 @@ export function SatelliteGlobeInner(): JSX.Element {
       pinEntityRef.current = null;
       starlinkColRef.current = null;
       starlinkRecsRef.current = [];
+      auroraColRef.current = null;
+      quakeColRef.current = null;
+      flightColRef.current = null;
+      nightLayerRef.current = null;
+      radarLayerRef.current = null;
+      dsnEntitiesRef.current = [];
+      sunRef.current = null;
     };
   }, [setPin, setSelectedSat]);
 
@@ -304,6 +452,8 @@ export function SatelliteGlobeInner(): JSX.Element {
       return;
     }
     viewer.imageryLayers.removeAll();
+    nightLayerRef.current = null;
+    radarLayerRef.current = null;
     if (basemap === 'satellite') {
       viewer.imageryLayers.addImageryProvider(
         new UrlTemplateImageryProvider({
@@ -333,6 +483,168 @@ export function SatelliteGlobeInner(): JSX.Element {
       );
     }
   }, [basemap]);
+
+  // NASA VIIRS Black Marble city lights: visible only on the night side of the terminator.
+  // Re-applied after every basemap swap (which clears all imagery layers).
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer) return;
+    removeLayer(viewer, nightLayerRef);
+    if (!showNightLights) return;
+    const layer = viewer.imageryLayers.addImageryProvider(
+      new UrlTemplateImageryProvider({
+        url: NIGHT_LIGHTS_URL,
+        maximumLevel: 8,
+        credit: 'NASA GIBS · VIIRS Black Marble',
+      }),
+    );
+    layer.dayAlpha = 0.0;
+    layer.nightAlpha = 1.0;
+    nightLayerRef.current = layer;
+  }, [showNightLights, basemap]);
+
+  // RainViewer radar draped on the globe (latest observed frame).
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer) return;
+    removeLayer(viewer, radarLayerRef);
+    if (!showGlobeRadar || !radar) return;
+    const latest = radar.past[radar.past.length - 1];
+    if (!latest) return;
+    const layer = viewer.imageryLayers.addImageryProvider(
+      new UrlTemplateImageryProvider({
+        url: `${radar.host}${latest.path}/256/{z}/{x}/{y}/2/1_1.png`,
+        maximumLevel: 7,
+        credit: 'RainViewer',
+      }),
+    );
+    layer.alpha = 0.55;
+    radarLayerRef.current = layer;
+  }, [showGlobeRadar, radar, basemap]);
+
+  // NOAA OVATION aurora oval at ~110 km altitude.
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer) return;
+    if (!showAurora || !aurora) {
+      replaceCollection(viewer, auroraColRef);
+      return;
+    }
+    replaceCollection(viewer, auroraColRef, (col) => {
+      for (const p of aurora.points) {
+        if (p.probability < 5) continue;
+        col.add({
+          position: Cartesian3.fromDegrees(p.lon, p.lat, 110_000),
+          pixelSize: 3 + p.probability / 25,
+          color: auroraColor(p.probability).withAlpha(0.35 + 0.5 * Math.min(1, p.probability / 100)),
+        });
+      }
+    });
+  }, [showAurora, aurora]);
+
+  // USGS M3.5+ earthquakes.
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer) return;
+    if (!showGlobeQuakes || !hazards) {
+      replaceCollection(viewer, quakeColRef);
+      return;
+    }
+    replaceCollection(viewer, quakeColRef, (col) => {
+      for (const q of hazards.earthquakes) {
+        if (q.magnitude < 3.5) continue;
+        const t = Math.max(0, Math.min(1, (q.magnitude - 3.5) / 4));
+        col.add({
+          position: Cartesian3.fromDegrees(q.lon, q.lat, 5_000),
+          pixelSize: 3 + q.magnitude * 1.6,
+          color: Color.lerp(QUAKE_AMBER, QUAKE_RED, t, new Color()).withAlpha(0.85),
+          outlineColor: Color.WHITE.withAlpha(0.5),
+          outlineWidth: 1,
+        });
+      }
+    });
+  }, [showGlobeQuakes, hazards]);
+
+  // Live ADS-B aircraft at true altitude.
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer) return;
+    if (!showGlobeFlights || !airspace) {
+      replaceCollection(viewer, flightColRef);
+      return;
+    }
+    replaceCollection(viewer, flightColRef, (col) => {
+      const color = Color.fromCssColorString('#34d399');
+      for (const a of airspace.aircraft) {
+        col.add({
+          position: Cartesian3.fromDegrees(a.lon, a.lat, a.onGround ? 20 : a.altitudeFt * 0.3048),
+          pixelSize: 4,
+          color,
+          outlineColor: Color.WHITE.withAlpha(0.6),
+          outlineWidth: 0.5,
+        });
+      }
+    });
+  }, [showGlobeFlights, airspace]);
+
+  // Deep Space Network complexes as violet beacons.
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer) return;
+    for (const e of dsnEntitiesRef.current) viewer.entities.remove(e);
+    dsnEntitiesRef.current = [];
+    if (!showDsnStations || !dsn) return;
+    const violet = Color.fromCssColorString('#a855f7');
+    for (const st of dsn.stations) {
+      let activeCount = 0;
+      for (const dish of st.dishes) {
+        if (dish.signals.some((s) => s.active)) activeCount += 1;
+      }
+      dsnEntitiesRef.current.push(
+        viewer.entities.add({
+          name: `DSN ${st.friendlyName}`,
+          position: Cartesian3.fromDegrees(st.lon, st.lat, 20_000),
+          point: {
+            pixelSize: 9,
+            color: violet,
+            outlineColor: Color.fromCssColorString('#e9d5ff'),
+            outlineWidth: 2,
+          },
+          label: {
+            text: `📡 ${st.friendlyName} · ${activeCount} active`,
+            font: '10px monospace',
+            fillColor: Color.fromCssColorString('#d8b4fe'),
+            showBackground: true,
+            backgroundColor: Color.fromCssColorString('#1e1033').withAlpha(0.85),
+            pixelOffset: new Cartesian2(0, -16),
+            distanceDisplayCondition: new DistanceDisplayCondition(0, 14_000_000),
+          },
+        }),
+      );
+    }
+  }, [showDsnStations, dsn]);
+
+  // Lock out manual camera input in Cupola POV; restore a nadir view when leaving it.
+  const prevCameraModeRef = useRef(cameraMode);
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    const prev = prevCameraModeRef.current;
+    prevCameraModeRef.current = cameraMode;
+    if (!viewer) return;
+    viewer.scene.screenSpaceCameraController.enableInputs = cameraMode !== 'cupola';
+    if (prev === 'cupola' && cameraMode !== 'cupola') {
+      const rec = satrecsRef.current.get(selectedSatRef.current ?? 25544);
+      const pos = rec ? propagateAt(rec, new Date(Date.now() + timeOffsetRef.current * 60_000)) : null;
+      viewer.camera.setView({
+        destination: Cartesian3.fromDegrees(
+          pos?.lon ?? observerRef.current.lon,
+          pos?.lat ?? observerRef.current.lat,
+          12_000_000,
+        ),
+        orientation: { heading: 0, pitch: -CMath.PI_OVER_TWO, roll: 0 },
+      });
+    }
+  }, [cameraMode]);
 
   // Respond to external flyTo requests (e.g. "Fly to Pad" from LaunchTracker).
   useEffect(() => {
@@ -392,7 +704,7 @@ export function SatelliteGlobeInner(): JSX.Element {
       const lat = l.pad.latitude;
       const lon = l.pad.longitude;
       if (typeof lat !== 'number' || typeof lon !== 'number') continue;
-      const padKey = `${lat.toFixed(2)},${lon.toFixed(2)}`;
+      const padKey = `${lat.toFixed(1)},${lon.toFixed(1)}`;
       if (seenPads.has(padKey)) continue;
       seenPads.add(padKey);
       const ent = viewer.entities.add({
@@ -411,6 +723,7 @@ export function SatelliteGlobeInner(): JSX.Element {
           showBackground: true,
           backgroundColor: Color.fromCssColorString('#0a0e1a').withAlpha(0.8),
           pixelOffset: new Cartesian2(0, 13),
+          distanceDisplayCondition: new DistanceDisplayCondition(0, 7_500_000),
         },
       });
       padEntitiesRef.current.push(ent);
@@ -523,6 +836,34 @@ export function SatelliteGlobeInner(): JSX.Element {
 
     const tick = (t: number): void => {
       raf = requestAnimationFrame(tick);
+
+      // Cupola POV runs every frame (two SGP4 calls) so the horizon sweeps smoothly.
+      if (cameraModeRef.current === 'cupola') {
+        const cv = viewerRef.current;
+        const crec = satrecsRef.current.get(selectedSatRef.current ?? 25544);
+        if (cv && crec) {
+          const nowMs = Date.now() + timeOffsetRef.current * 60_000;
+          const here = propagateAt(crec, new Date(nowMs));
+          const ahead = propagateAt(crec, new Date(nowMs + 10_000));
+          const behind = propagateAt(crec, new Date(nowMs - 2_000));
+          if (here && ahead && behind) {
+            const heading = CMath.toRadians(
+              bearingBetween(here.lat, here.lon, ahead.lat, ahead.lon),
+            );
+            const dip = Math.acos(Math.min(1, 6371 / (6371 + Math.max(120, behind.altKm))));
+            const pitch = -(dip + CMath.toRadians(5));
+            cv.camera.setView({
+              destination: Cartesian3.fromDegrees(
+                behind.lon,
+                behind.lat,
+                behind.altKm * 1000 + 25_000,
+              ),
+              orientation: { heading, pitch, roll: 0 },
+            });
+          }
+        }
+      }
+
       const posInterval = reducedMotionRef.current ? 2000 : 500;
       if (t - lastPosTick < posInterval && !forceTrackRefreshRef.current) return;
       lastPosTick = t;
@@ -555,12 +896,17 @@ export function SatelliteGlobeInner(): JSX.Element {
         const pos = propagateAt(rec, simNow);
         if (!pos) continue;
 
+        const hideForCupola = cameraModeRef.current === 'cupola' && catnr === sel;
+        ent.sat.show = !hideForCupola;
+        ent.track.show = !hideForCupola;
+
         const cart = Cartesian3.fromDegrees(pos.lon, pos.lat, pos.altKm * 1000);
         ent.sat.position = cart as never;
 
         // Footprint circle: render for selected sat + space stations (avoid cluttering GEO full-hemisphere rings).
         const fpKm = footprintRadiusKm(pos.altKm);
         const showFp =
+          !hideForCupola &&
           footprintsOn &&
           pos.altKm < 5000 &&
           (catnr === sel || catnr === 25544 || catnr === 48274);
@@ -584,6 +930,14 @@ export function SatelliteGlobeInner(): JSX.Element {
           const vel = satVelocityKms(rec, simNow) ?? 0;
           const period = orbitalPeriodMin(rec);
           const look = lookAnglesFrom(rec, obs, simNow);
+          let sun: SatSunStatus | null = null;
+          if (catnr === sel) {
+            const cached = sunRef.current;
+            if (!cached || cached.catnr !== catnr || t - cached.at >= SUN_TICK_MS) {
+              sunRef.current = { catnr, at: t, status: satSunStatus(rec, simNow) };
+            }
+            sun = sunRef.current?.status ?? null;
+          }
           const snap: LiveSatTelemetry = {
             catnr,
             label: preset.label,
@@ -598,13 +952,14 @@ export function SatelliteGlobeInner(): JSX.Element {
               azimuthDeg: look.azimuthDeg,
               rangeKm: look.rangeKm,
             }),
+            ...(sun ?? {}),
           };
           if (catnr === 25544 && timeOffsetRef.current === 0) {
             setIssTelemetry(snap);
           }
           if (catnr === sel) {
             setTelemetry(snap);
-            if (followSatRef.current) {
+            if (cameraModeRef.current === 'follow') {
               const viewAlt = Math.max(2_500_000, pos.altKm * 1000 + 3_500_000);
               viewer.camera.setView({
                 destination: Cartesian3.fromDegrees(pos.lon, pos.lat, viewAlt),
@@ -629,8 +984,6 @@ export function SatelliteGlobeInner(): JSX.Element {
 
   // Compute bisected passes immediately on TLE load or observer/selected-sat change (refresh every 60s).
   const passCatnr = selectedSat ?? 25544;
-  const obsLat = pin?.lat ?? location.lat;
-  const obsLon = pin?.lon ?? location.lon;
 
   useEffect(() => {
     const compute = (): void => {
@@ -698,11 +1051,23 @@ export function SatelliteGlobeInner(): JSX.Element {
         <div className="relative">
           <div
             ref={containerRef}
-            className="h-[340px] w-full overflow-hidden rounded-lg border border-mission-edge bg-black sm:h-[480px] lg:h-[580px]"
+            className={`w-full overflow-hidden rounded-lg border border-mission-edge bg-black ${
+              theaterMode
+                ? 'h-[calc(100vh-140px)]'
+                : 'h-[340px] sm:h-[480px] lg:h-[580px]'
+            }`}
           />
 
-          {/* Basemap quick-switcher (top-right) */}
-          <div className="absolute right-2 top-2 z-20 flex gap-1 rounded-md border border-mission-edge/90 bg-mission-panel/85 p-0.5 font-mono text-[9px] backdrop-blur">
+          {/* Basemap quick-switcher + Theater (top-right) */}
+          <div className="absolute right-2 top-2 z-20 flex items-center gap-1 rounded-md border border-mission-edge/90 bg-mission-panel/85 p-0.5 font-mono text-[9px] backdrop-blur">
+            <button
+              type="button"
+              onClick={toggleTheaterMode}
+              aria-pressed={theaterMode}
+              className="rounded px-2 py-0.5 uppercase text-mission-accent hover:bg-mission-accent/20"
+            >
+              {theaterMode ? '✕ Exit' : '⛶ Theater'}
+            </button>
             {(
               [
                 ['satellite', 'Satellite'],
@@ -750,23 +1115,48 @@ export function SatelliteGlobeInner(): JSX.Element {
 
           {/* Desktop floating live telemetry HUD for selected satellite */}
           {telemetry ? (
-            <div className="pointer-events-auto absolute left-2 top-2 z-10 hidden max-w-[270px] rounded-lg border border-mission-edge/90 bg-mission-panel/90 p-2.5 font-mono text-[10px] backdrop-blur sm:block">
+            <div className="glass-hud pointer-events-auto absolute left-2 top-2 z-10 hidden max-w-[330px] rounded-lg p-2.5 font-mono text-[10px] sm:block">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-semibold uppercase tracking-wider text-mission-accent">
                   {telemetry.label} · #{telemetry.catnr}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setFollowSat(!followSat)}
-                  className={`rounded border px-1.5 py-0.5 text-[9px] uppercase ${
-                    followSat
-                      ? 'border-mission-live bg-mission-live/20 text-mission-live'
-                      : 'border-mission-edge text-slate-300 hover:border-mission-accent'
-                  }`}
-                >
-                  {followSat ? '● tracking' : 'follow'}
-                </button>
+                <span className="flex gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setCameraMode(cameraMode === 'follow' ? 'free' : 'follow')}
+                    className={`rounded border px-1.5 py-0.5 text-[9px] uppercase ${
+                      cameraMode === 'follow'
+                        ? 'border-mission-live bg-mission-live/20 text-mission-live'
+                        : 'border-mission-edge text-slate-300 hover:border-mission-accent'
+                    }`}
+                  >
+                    {cameraMode === 'follow' ? '● tracking' : 'Follow'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCameraMode(cameraMode === 'cupola' ? 'free' : 'cupola')}
+                    className={`rounded border px-1.5 py-0.5 text-[9px] uppercase ${
+                      cameraMode === 'cupola'
+                        ? 'border-mission-live bg-mission-live/20 text-mission-live'
+                        : 'border-mission-edge text-slate-300 hover:border-mission-accent'
+                    }`}
+                  >
+                    ◎ Cupola POV
+                  </button>
+                </span>
               </div>
+              {telemetry.inSunlight !== undefined ? (
+                <div className="mt-1.5 flex items-center justify-between border-t border-mission-edge/70 pt-1">
+                  <span className={telemetry.inSunlight ? 'text-amber-300' : 'text-indigo-300'}>
+                    {telemetry.inSunlight ? '☀ SUNLIT' : '☾ ECLIPSE'}
+                  </span>
+                  {telemetry.nextTerminatorMin !== undefined ? (
+                    <span className="text-slate-400">
+                      Next {telemetry.nextTerminatorKind} in {telemetry.nextTerminatorMin}m
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
               <div className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-0.5 text-slate-300">
                 <span>LAT {telemetry.lat.toFixed(2)}°</span>
                 <span>LON {telemetry.lon.toFixed(2)}°</span>
@@ -776,7 +1166,7 @@ export function SatelliteGlobeInner(): JSX.Element {
                 <span>FOV {telemetry.footprintKm.toFixed(0)} km</span>
               </div>
               {telemetry.elevationDeg !== undefined ? (
-                <div className="mt-1 border-t border-mission-edge/70 pt-1 text-slate-400">
+                <div className="mt-1 whitespace-nowrap border-t border-mission-edge/70 pt-1 text-slate-400">
                   FROM OBS: EL{' '}
                   <span className={telemetry.elevationDeg > 0 ? 'text-mission-live' : 'text-slate-400'}>
                     {telemetry.elevationDeg.toFixed(1)}°
@@ -796,17 +1186,14 @@ export function SatelliteGlobeInner(): JSX.Element {
               <span className="font-semibold text-mission-accent">
                 {telemetry.label} · #{telemetry.catnr}
               </span>
-              <button
-                type="button"
-                onClick={() => setFollowSat(!followSat)}
-                className={`rounded border px-2 py-0.5 text-[9px] uppercase ${
-                  followSat
-                    ? 'border-mission-live bg-mission-live/20 text-mission-live'
-                    : 'border-mission-edge text-slate-300'
-                }`}
-              >
-                {followSat ? '● tracking' : 'follow'}
-              </button>
+              {telemetry.inSunlight !== undefined ? (
+                <span className={telemetry.inSunlight ? 'text-amber-300' : 'text-indigo-300'}>
+                  {telemetry.inSunlight ? '☀ SUNLIT' : '☾ ECLIPSE'}
+                  {telemetry.nextTerminatorMin !== undefined
+                    ? ` · ${telemetry.nextTerminatorKind} ${telemetry.nextTerminatorMin}m`
+                    : ''}
+                </span>
+              ) : null}
             </div>
             <div className="mt-1.5 grid grid-cols-3 gap-1 text-slate-300">
               <span>LAT {telemetry.lat.toFixed(1)}°</span>
@@ -820,6 +1207,41 @@ export function SatelliteGlobeInner(): JSX.Element {
             </div>
           </div>
         ) : null}
+
+        {/* Camera + overlay toggle pills */}
+        <div className="flex flex-wrap items-center gap-1 rounded-lg border border-mission-edge bg-mission-bg/60 px-2.5 py-1.5">
+          <Pill
+            label="Follow"
+            on={cameraMode === 'follow'}
+            onClick={() => setCameraMode(cameraMode === 'follow' ? 'free' : 'follow')}
+          />
+          <Pill
+            label="◎ Cupola POV"
+            on={cameraMode === 'cupola'}
+            onClick={() => setCameraMode(cameraMode === 'cupola' ? 'free' : 'cupola')}
+          />
+          <span className="mx-0.5 h-4 w-px bg-mission-edge" />
+          <Pill label="Night Lights" on={showNightLights} onClick={toggleNightLights} />
+          <Pill label="Aurora" on={showAurora} onClick={toggleAurora} />
+          <Pill label="Quakes" on={showGlobeQuakes} onClick={toggleGlobeQuakes} />
+          <Pill label="Flights" on={showGlobeFlights} onClick={toggleGlobeFlights} />
+          <Pill label="Rain Radar" on={showGlobeRadar} onClick={toggleGlobeRadar} />
+          <Pill label="DSN" on={showDsnStations} onClick={toggleDsnStations} />
+          <Pill
+            label={
+              starlinkLoading
+                ? 'Starlink…'
+                : showStarlink && starlinkSwarm
+                  ? `Starlink (${starlinkSwarm.sample.length})`
+                  : 'Starlink'
+            }
+            on={showStarlink}
+            onClick={toggleStarlink}
+            tone="orange"
+          />
+          <Pill label="Footprints" on={showFootprints} onClick={toggleFootprints} />
+          <Pill label="Pads" on={showLaunchPads} onClick={toggleLaunchPads} />
+        </div>
 
         {/* Orbital Time-Warp Scrubber */}
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-mission-edge bg-mission-bg/60 px-3 py-2 font-mono text-[10px] text-slate-400">
@@ -882,48 +1304,6 @@ export function SatelliteGlobeInner(): JSX.Element {
               </option>
             ))}
           </select>
-          <div className="flex flex-wrap gap-1.5">
-            <button
-              type="button"
-              onClick={toggleFootprints}
-              aria-pressed={showFootprints}
-              className={`rounded border px-2 py-0.5 font-mono text-[10px] ${
-                showFootprints
-                  ? 'border-mission-accent bg-mission-accent/15 text-mission-accent'
-                  : 'border-mission-edge text-slate-400'
-              }`}
-            >
-              footprints
-            </button>
-            <button
-              type="button"
-              onClick={toggleLaunchPads}
-              aria-pressed={showLaunchPads}
-              className={`rounded border px-2 py-0.5 font-mono text-[10px] ${
-                showLaunchPads
-                  ? 'border-mission-accent bg-mission-accent/15 text-mission-accent'
-                  : 'border-mission-edge text-slate-400'
-              }`}
-            >
-              launch pads
-            </button>
-            <button
-              type="button"
-              onClick={toggleStarlink}
-              aria-pressed={showStarlink}
-              className={`rounded border px-2 py-0.5 font-mono text-[10px] ${
-                showStarlink
-                  ? 'border-orange-400 bg-orange-500/15 text-orange-300'
-                  : 'border-mission-edge text-slate-400 hover:border-orange-400/60'
-              }`}
-            >
-              {starlinkLoading
-                ? 'starlink…'
-                : showStarlink && starlinkSwarm
-                  ? `starlink (${starlinkSwarm.sample.length}/${starlinkSwarm.totalInCatalog.toLocaleString()})`
-                  : 'starlink swarm'}
-            </button>
-          </div>
         </section>
 
         {/* Satellite Groups */}

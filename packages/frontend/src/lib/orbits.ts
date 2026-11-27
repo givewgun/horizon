@@ -240,6 +240,67 @@ export function nextPasses(
   return passes;
 }
 
+/** Low-precision (≈0.01°) unit vector from Earth toward the Sun in the ECI frame. */
+function sunDirectionEci(at: Date): [number, number, number] {
+  const n = at.getTime() / 86_400_000 + 2440587.5 - 2451545.0;
+  const rad = Math.PI / 180;
+  const meanLon = 280.46 + 0.9856474 * n;
+  const anomaly = (357.528 + 0.9856003 * n) * rad;
+  const lambda = (meanLon + 1.915 * Math.sin(anomaly) + 0.02 * Math.sin(2 * anomaly)) * rad;
+  const eps = (23.439 - 0.0000004 * n) * rad;
+  return [Math.cos(lambda), Math.cos(eps) * Math.sin(lambda), Math.sin(eps) * Math.sin(lambda)];
+}
+
+/** Earth cylindrical-shadow test. Returns null if SGP4 fails. */
+function isSunlitAt(satrec: SatRec, at: Date): boolean | null {
+  const prop = propagate(satrec, at);
+  if (!prop || typeof prop.position === 'boolean' || !prop.position) return null;
+  const { x, y, z } = prop.position;
+  const [sx, sy, sz] = sunDirectionEci(at);
+  const along = x * sx + y * sy + z * sz;
+  if (along >= 0) return true;
+  const perp = Math.hypot(x - along * sx, y - along * sy, z - along * sz);
+  return perp > EARTH_RADIUS_KM;
+}
+
+export interface SatSunStatus {
+  inSunlight: boolean;
+  nextTerminatorMin?: number;
+  nextTerminatorKind?: 'sunrise' | 'sunset';
+}
+
+/**
+ * Sunlit vs. Earth-shadow state at `at`, plus minutes to the next orbital
+ * sunrise/sunset found by scanning ahead up to 100 min in 1-min steps.
+ */
+export function satSunStatus(satrec: SatRec, at: Date): SatSunStatus {
+  const now = isSunlitAt(satrec, at);
+  if (now === null) return { inSunlight: true };
+  for (let m = 1; m <= 100; m += 1) {
+    const lit = isSunlitAt(satrec, new Date(at.getTime() + m * 60_000));
+    if (lit === null) break;
+    if (lit !== now) {
+      return {
+        inSunlight: now,
+        nextTerminatorMin: m,
+        nextTerminatorKind: lit ? 'sunrise' : 'sunset',
+      };
+    }
+  }
+  return { inSunlight: now };
+}
+
+/** Initial great-circle bearing (forward azimuth, 0..360°) from point 1 to point 2. */
+export function bearingBetween(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const toRad = (d: number): number => (d * Math.PI) / 180;
+  const p1 = toRad(lat1);
+  const p2 = toRad(lat2);
+  const dl = toRad(lon2 - lon1);
+  const y = Math.sin(dl) * Math.cos(p2);
+  const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+  return (((Math.atan2(y, x) * 180) / Math.PI) + 360) % 360;
+}
+
 export function metersBetween(a: GeoPoint, b: GeoPoint): number {
   const R = 6_371_000;
   const toRad = (d: number): number => (d * Math.PI) / 180;

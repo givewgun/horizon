@@ -93,7 +93,7 @@ export function CityWebcams(): JSX.Element {
   ];
 
   return (
-    <section className="flex flex-col rounded-xl border border-mission-edge bg-mission-panel/70 p-3.5 shadow-lg sm:p-4">
+    <section className="hud-panel flex flex-col rounded-xl p-3.5 sm:p-4">
       <header className="mb-2.5 flex items-center justify-between gap-2">
         <h2 className="truncate font-mono text-xs font-semibold uppercase tracking-widest text-slate-100">
           Live Webcams · {effectiveCategory === 'local' ? activeCountry : `${cams.length} global`}

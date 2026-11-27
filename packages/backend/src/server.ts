@@ -19,6 +19,8 @@ import { WindyClient } from './proxy/windy.js';
 import { HazardsClient } from './proxy/hazards.js';
 import { DeepSpaceClient } from './proxy/deepspace.js';
 import { SpaceXClient } from './proxy/spacex.js';
+import { DsnClient } from './proxy/dsn.js';
+import { AuroraSolarClient } from './proxy/aurora.js';
 import { RadarClient } from './proxy/radar.js';
 import { AdsbClient } from './proxy/adsb.js';
 import { openAlertStore, type AlertStore } from './store/db.js';
@@ -45,6 +47,8 @@ async function main(): Promise<void> {
   const youtube = new YouTubeLiveClient();
   const deepspace = new DeepSpaceClient();
   const spacex = new SpaceXClient(ll2, youtube);
+  const dsn = new DsnClient();
+  const auroraSolar = new AuroraSolarClient();
   const openmeteo = new OpenMeteoClient();
   const nominatim = new NominatimClient(cfg.NOMINATIM_USER_AGENT);
   const imagery = new ImageryClient();
@@ -66,7 +70,7 @@ async function main(): Promise<void> {
   };
 
   await app.register(async (scope) => {
-    registerSpaceRoutes(scope, { ll2, swpc, tle, youtube, deepspace, spacex });
+    registerSpaceRoutes(scope, { ll2, swpc, tle, youtube, deepspace, spacex, dsn, auroraSolar });
     registerStubRoutes(scope, earthDeps);
   });
 
